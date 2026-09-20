@@ -19,6 +19,10 @@ import 'services/notification_service.dart';
 const bool kStoreBilling =
     bool.fromEnvironment('STORE_BILLING', defaultValue: false);
 
+/// نسخة مفتوحة بلا أي بوّابة (لا اشتراك ولا تفعيل) — للاستخدام الشخصيّ.
+/// ابنِ بـ: --dart-define=OPEN=true
+const bool kOpenBuild = bool.fromEnvironment('OPEN', defaultValue: false);
+
 class MudhakkaratiApp extends StatefulWidget {
   const MudhakkaratiApp({super.key});
 
@@ -94,9 +98,11 @@ class _MudhakkaratiAppState extends State<MudhakkaratiApp>
               child: child!,
             );
           },
-          home: kStoreBilling
-              ? const SubscriptionGate(child: AppLockGate())
-              : const ActivationGate(child: AppLockGate()),
+          home: kOpenBuild
+              ? const AppLockGate() // مفتوح: بلا اشتراك ولا تفعيل
+              : kStoreBilling
+                  ? const SubscriptionGate(child: AppLockGate())
+                  : const ActivationGate(child: AppLockGate()),
         );
       },
     );
