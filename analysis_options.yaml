@@ -6,5 +6,7 @@ linter:
     avoid_print: false
 
 analyzer:
+  exclude:
+    - tool/activator/**
   errors:
     invalid_annotation_target: ignore
