@@ -8,7 +8,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-const _publicKeyB64 = 'W5Kc9hRB7lb9xSh/VqdR4T8GT6VaDznEwYQgXZpLZz0=';
+// المفاتيح العامّة التي يقبلها تطبيق «مذكراتي» (_publicKeysB64 في license_service.dart).
+const _acceptedPublicKeys = [
+  'W5Kc9hRB7lb9xSh/VqdR4T8GT6VaDznEwYQgXZpLZz0=',
+  'FdSg3lnd/PhhJxdRMbvWlZwNb2nEsudh7cDckNvmsKw=',
+];
+// المفتاح الخاص يُدمج وقت البناء فقط ولا يُلتزم في المستودع:
+//   flutter build apk --release --dart-define=OWNER_SEED=<المفتاح الخاص>
+// عند دمجه يكفي إدخال رقم الجهاز؛ وإن غاب تظهر خانة المفتاح للّصق اليدوي.
+const _embeddedSeed = String.fromEnvironment('OWNER_SEED');
+bool get _hasEmbeddedSeed => _embeddedSeed.isNotEmpty;
 const _prefix = 'UNI3';
 const _b32 = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const _storeKey = 'owner_seed';
@@ -136,7 +145,7 @@ class _GeneratorScreenState extends State<GeneratorScreen> {
 
     List<int> seed;
     try {
-      seed = _parseSeed(_key.text);
+      seed = _parseSeed(_hasEmbeddedSeed ? _embeddedSeed : _key.text);
     } catch (_) {
       return _fail(
           'المفتاح الخاص غير صحيح. الصقه كاملًا كما هو (Base64 أو 64 خانة Hex).');
@@ -162,7 +171,7 @@ class _GeneratorScreenState extends State<GeneratorScreen> {
     final ed = Ed25519();
     final kp = await ed.newKeyPairFromSeed(seed);
     final pub = await kp.extractPublicKey();
-    if (!_eq(pub.bytes, base64Decode(_publicKeyB64))) {
+    if (!_acceptedPublicKeys.any((k) => _eq(pub.bytes, base64Decode(k)))) {
       return _fail(
           'هذا المفتاح لا يطابق مفتاح تطبيق «مذكراتي»، فالرموز الناتجة منه سترفض.');
     }
@@ -184,7 +193,9 @@ class _GeneratorScreenState extends State<GeneratorScreen> {
     ].join('-');
 
     try {
-      if (_remember) {
+      if (_hasEmbeddedSeed) {
+        // لا حاجة لحفظ شيء: المفتاح مدمج.
+      } else if (_remember) {
         await _storage.write(key: _storeKey, value: _key.text.trim());
       } else {
         await _storage.delete(key: _storeKey);
@@ -218,6 +229,7 @@ class _GeneratorScreenState extends State<GeneratorScreen> {
             Text('يعمل دون إنترنت. المفتاح لا يغادر جوالك.',
                 style: TextStyle(color: cs.onSurfaceVariant)),
             const SizedBox(height: 16),
+            if (!_hasEmbeddedSeed) ...[
             TextField(
               controller: _key,
               obscureText: _hideKey,
@@ -247,6 +259,7 @@ class _GeneratorScreenState extends State<GeneratorScreen> {
               onChanged: (v) => setState(() => _remember = v ?? false),
               title: const Text('تذكّر المفتاح على هذا الجوال (مشفّر)'),
             ),
+            ],
             const SizedBox(height: 4),
             TextField(
               controller: _dev,

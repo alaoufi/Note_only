@@ -57,6 +57,7 @@ class LicenseService {
   // العامّ المطابق أدناه. مفتاح واحد معتمَد = مولّد واحد لكل الأجهزة.
   static const List<String> _publicKeysB64 = [
     'W5Kc9hRB7lb9xSh/VqdR4T8GT6VaDznEwYQgXZpLZz0=', // مفتاح مولّد المالك المعتمَد
+    'FdSg3lnd/PhhJxdRMbvWlZwNb2nEsudh7cDckNvmsKw=', // مفتاح المولّد المدمج (tool/activator)
   ];
 
   // المفتاح الأساسي (للفحوص العامّة/التوثيق).

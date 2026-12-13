@@ -7,7 +7,8 @@
   والرمز = Base32( المدّة (2 بايت) + توقيع Ed25519 (64 بايت) ).
 - المفتاح العام المدمج (`_publicKeyB64` في `lib/main.dart`) يجب أن يطابق مفتاح التطبيق؛
   إن لصقت مفتاحًا خاصًّا لا يطابقه يرفض المولّد ولا يُنتج رمزًا.
-- **المفتاح الخاص لا يوجد في الكود.** يُلصق داخل التطبيق، ويُحفظ اختياريًّا مشفّرًا على الجوال.
+- **المفتاح الخاص لا يوجد في الكود.** يُدمج وقت البناء بـ `--dart-define=OWNER_SEED=...`
+  فيكفي إدخال رقم الجهاز. بدونه تظهر خانة لصق المفتاح يدويًّا.
 
 ## البناء
 
@@ -15,7 +16,8 @@
 cd tool/activator
 flutter pub get
 flutter test
-flutter build apk --release --target-platform android-arm64,android-arm
+flutter build apk --release --target-platform android-arm64,android-arm \
+  --dart-define=OWNER_SEED=<المفتاح الخاص>
 ```
 
 الناتج: `build/app/outputs/flutter-apk/app-release.apk`.
