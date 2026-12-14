@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart' show DatabaseExecutor;
 
 import '../data/database/app_database.dart';
 import '../data/database/db_key.dart';
@@ -664,6 +665,54 @@ class BackupService {
     }
   }
 
+  /// يستبدل بادئات مسارات المرفقات القديمة (`<قديم>/attachments/`) بمجلد المرفقات
+  /// الحاليّ [attDir] في كل الأعمدة النصية لكل الجداول. يعيد عدد الخلايا المعدّلة.
+  static Future<int> relinkAttachmentPaths(
+      DatabaseExecutor db, String attDir) async {
+    final newPrefix = attDir.endsWith('/') ? attDir : '$attDir/';
+    final re = RegExp(r'(/[A-Za-z0-9._\-/]+?)/attachments/');
+    final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'");
+    final textCols = <String, List<String>>{};
+    for (final t in tables) {
+      final name = t['name'] as String;
+      final cols = await db.rawQuery('PRAGMA table_info("$name")');
+      textCols[name] = [
+        for (final c in cols)
+          if (((c['type'] as String?) ?? '').toUpperCase().contains('TEXT'))
+            c['name'] as String
+      ];
+    }
+    // اجمع البادئات القديمة المختلفة عن الحالية.
+    final oldPrefixes = <String>{};
+    for (final e in textCols.entries) {
+      for (final c in e.value) {
+        final rows = await db.rawQuery(
+            'SELECT "$c" AS v FROM "${e.key}" WHERE "$c" LIKE ?',
+            ['%/attachments/%']);
+        for (final r in rows) {
+          for (final m in re.allMatches((r['v'] as String?) ?? '')) {
+            final old = '${m.group(1)}/attachments/';
+            if (old != newPrefix) oldPrefixes.add(old);
+          }
+        }
+      }
+    }
+    var changed = 0;
+    for (final old in oldPrefixes) {
+      for (final e in textCols.entries) {
+        for (final c in e.value) {
+          changed += await db.rawUpdate(
+              'UPDATE "${e.key}" SET "$c" = REPLACE("$c", ?, ?) '
+              'WHERE "$c" LIKE ?',
+              [old, newPrefix, '%$old%']);
+        }
+      }
+    }
+    return changed;
+  }
+
   /// يتحقّق أنّ بايتات نسخةٍ مشفّرة **قابلة للفكّ** وتحوي قاعدة بيانات صالحة —
   /// دون أيّ تعديل على بيانات التطبيق. يُستخدم للتأكّد من سلامة النسخة فور
   /// إنشائها، فلا تُكتشف نسخة تالفة وقت الحاجة الماسّة للاستعادة.
@@ -735,6 +784,14 @@ class BackupService {
 
     // إعادة فتح قاعدة البيانات بالبيانات المستعادة.
     await AppDatabase.instance.reopen();
+
+    // المسارات المخزّنة مطلقة (تحوي مجلد التطبيق/اسم الحزمة). إن جاءت النسخة من
+    // تثبيت آخر (حزمة أو مستخدم مختلف) نُعيد ربطها بمجلد المرفقات الحاليّ كي
+    // تظهر الصور والصوت وملفات PDF بعد الاستعادة.
+    try {
+      await relinkAttachmentPaths(
+          await AppDatabase.instance.database, attDir.path);
+    } catch (_) {/* لا نُفشل الاستعادة بسبب إعادة الربط */}
 
     await _stamp(_kLastRestore);
     return const BackupResult(true, 'تمت الاستعادة بنجاح');

@@ -35,7 +35,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.alaoufi.notes"
+        // يمكن تغييره وقت البناء لنسخة مستقلة تُثبَّت بجانب الأصلية:
+        //   flutter build apk --android-project-arg=appId=com.alaoufi.notes.personal \
+        //                     --android-project-arg=appLabel=مذكراتي
+        applicationId = (project.findProperty("appId") as String?) ?: "com.alaoufi.notes"
+        manifestPlaceholders["appLabel"] =
+            (project.findProperty("appLabel") as String?) ?: "ملاحظات"
         minSdk = 26 // Android 8.0
         // مستوى مستهدف حديث مطلوب لقبول Google Play (يتطلب 34+ للتطبيقات الجديدة).
         targetSdk = 35
