@@ -27,6 +27,7 @@ class SettingsProvider extends ChangeNotifier {
   int _briefingMinute = 0; // دقيقة الموجز الصباحيّ
   bool _autoRaiseVolume = true; // رفع صوت المنبّه تلقائيًّا عند الصامت/المنخفض
   bool _gradualVolume = false; // رفع صوت المنبّه بالتدرّج
+  int _reminderVolume = 80; // مستوى صوت التذكير (٪ من صوت المنبّه في النظام)
   int _defaultPreAlert = 0; // تنبيه قبل الوقت الافتراضي بالدقائق (0 = بلا)
   String? _customToneUri; // رابط نغمة مخصّصة من الجهاز (عند alarmTone=custom)
   String? _customToneTitle; // اسم النغمة المخصّصة للعرض
@@ -67,6 +68,7 @@ class SettingsProvider extends ChangeNotifier {
   int get briefingMinute => _briefingMinute;
   bool get autoRaiseVolume => _autoRaiseVolume;
   bool get gradualVolume => _gradualVolume;
+  int get reminderVolume => _reminderVolume;
   int get defaultPreAlert => _defaultPreAlert;
   String? get customToneUri => _customToneUri;
   String? get customToneTitle => _customToneTitle;
@@ -301,6 +303,7 @@ class SettingsProvider extends ChangeNotifier {
     _briefingMinute = prefs.getInt('briefing_minute') ?? 0;
     _autoRaiseVolume = prefs.getBool('auto_raise_volume') ?? true;
     _gradualVolume = prefs.getBool('gradual_volume') ?? false;
+    _reminderVolume = prefs.getInt('reminder_volume') ?? 80;
     _defaultPreAlert = prefs.getInt('default_pre_alert') ?? 0;
     NotificationService.instance.snoozeMinutes = _snoozeMinutes;
     _customToneUri = prefs.getString(_kCustomToneUri);
@@ -446,6 +449,15 @@ class SettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kTone, tone);
+  }
+
+  /// مستوى صوت التذكير (٪). يُطبَّق على صوت المنبّه في النظام عند الحفظ.
+  Future<void> setReminderVolume(int percent, {bool apply = true}) async {
+    _reminderVolume = percent.clamp(5, 100);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('reminder_volume', _reminderVolume);
+    if (apply) await NotificationService.instance.setAlarmVolume(_reminderVolume);
   }
 
   /// مدّة الغفوة بالدقائق (0 = بلا غفوة).

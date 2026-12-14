@@ -15,7 +15,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const _dbName = 'mudhakkarati.db';
-  static const _dbVersion = 21;
+  static const _dbVersion = 22;
 
   Database? _db;
   Future<Database>? _opening;
@@ -206,6 +206,7 @@ class AppDatabase {
         rule_opacity REAL,
         rule_line_height REAL,
         reminder_at INTEGER,
+        reminder_repeat_sound INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE SET NULL
@@ -397,6 +398,11 @@ class AppDatabase {
     if (oldVersion < 21) {
       // مرفقات متعددة (صور + PDF) مخزَّنة كـ JSON لأي ملاحظة.
       await db.execute('ALTER TABLE notes ADD COLUMN attachments TEXT');
+    }
+    if (oldVersion < 22) {
+      // تذكير الملاحظة: تكرار النغمة حتى الإيقاف (1) أو مرّة واحدة (0).
+      await db.execute(
+          'ALTER TABLE notes ADD COLUMN reminder_repeat_sound INTEGER NOT NULL DEFAULT 0');
     }
   }
 

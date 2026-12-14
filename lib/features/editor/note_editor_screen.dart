@@ -404,6 +404,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
             leading:
                 const Icon(Icons.notifications_active, color: Colors.amber),
             title: Text('تذكير: ${_fmtReminder(_note.reminderAt!)}'),
+            subtitle: Text(_note.reminderRepeatSound
+                ? 'النغمة: تتكرّر حتى الإيقاف'
+                : 'النغمة: مرّة واحدة'),
           ),
           const Divider(height: 1),
           ListTile(
@@ -449,7 +452,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
           const SnackBar(content: Text('اختر وقتًا في المستقبل')));
       return;
     }
-    setState(() => _note = _note.copyWith(reminderAt: when));
+    final repeatSound = await _pickSoundMode(_note.reminderRepeatSound);
+    if (repeatSound == null || !mounted) return;
+    setState(() => _note = _note.copyWith(
+        reminderAt: when, reminderRepeatSound: repeatSound));
     _dirty = true;
     await _save(force: true);
     final body = _note.type == NoteType.text
@@ -457,12 +463,39 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
         : _note.title;
     if (_note.id != null) {
       await NotificationService.instance
-          .scheduleNoteReminder(_note.id!, when, _note.title, body);
+          .scheduleNoteReminder(_note.id!, when, _note.title, body,
+              repeatSound: repeatSound);
     }
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('سيُذكّرك في ${_fmtReminder(when)}')));
     }
+  }
+
+  /// نغمة التذكير: مرّة واحدة (false) أو تتكرّر حتى الإيقاف (true). null = إلغاء.
+  Future<bool?> _pickSoundMode(bool current) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(title: Text('نغمة التذكير', style: TextStyle(fontWeight: FontWeight.bold))),
+          ListTile(
+            leading: const Icon(Icons.notifications_outlined),
+            title: const Text('نغمة واحدة'),
+            subtitle: const Text('ترنّ مرّة واحدة ثم تتوقّف'),
+            trailing: current ? null : const Icon(Icons.check),
+            onTap: () => Navigator.pop(ctx, false),
+          ),
+          ListTile(
+            leading: const Icon(Icons.repeat),
+            title: const Text('تكرار النغمة'),
+            subtitle: const Text('تستمر حتى تضغط «إيقاف» أو تفتح التذكير'),
+            trailing: current ? const Icon(Icons.check) : null,
+            onTap: () => Navigator.pop(ctx, true),
+          ),
+        ]),
+      ),
+    );
   }
 
   Future<void> _removeReminder() async {

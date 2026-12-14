@@ -1,7 +1,7 @@
 name: mudhakkarati
 description: "ملاحظات - تطبيق ملاحظات منبثق عن مذكراتي (مستقل للتطوير)."
 publish_to: 'none'
-version: 1.10.1+2050
+version: 1.11.0+2051
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

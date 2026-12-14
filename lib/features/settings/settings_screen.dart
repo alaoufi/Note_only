@@ -9,6 +9,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/note_gradient.dart';
 import '../../data/models/enums.dart';
 import '../../services/notes_export_service.dart';
+import '../../services/notification_service.dart';
 import '../ai/ai_settings_screen.dart';
 import '../health/movement_break_settings_screen.dart';
 import 'crash_log_screen.dart';
@@ -112,6 +113,13 @@ class SettingsScreen extends StatelessWidget {
                   title: 'التحرير والعرض',
                   subtitle: 'سلوك المحرّر وطريقة العرض',
                   children: _editingDisplay(context, s, settings),
+                ),
+                _groupCard(
+                  context,
+                  icon: Icons.notifications_active_outlined,
+                  title: 'التذكيرات',
+                  subtitle: 'نغمة التذكير ومستوى الصوت',
+                  children: _reminderSound(context, settings),
                 ),
                 _groupCard(
                   context,
@@ -676,6 +684,89 @@ class SettingsScreen extends StatelessWidget {
           ),
         ),
       ];
+
+  // ===================== التذكيرات: النغمة ومستوى الصوت =====================
+
+  static const Map<String, String> _toneNames = {
+    'ocean': 'المحيط الهادئ',
+    'gentle_waves': 'أمواج لطيفة',
+    'sea_shore': 'شاطئ البحر',
+    'blue_harbour': 'الميناء الأزرق',
+    'water': 'خرير الماء',
+    'forest': 'الغابة',
+    'rainforest': 'الغابة المطيرة',
+    'creek': 'الجدول',
+    'birds': 'العصافير',
+    'rain': 'المطر',
+    'rain_window': 'مطر على النافذة',
+    'soft_storm': 'عاصفة هادئة',
+    'desert_wind': 'رياح الصحراء',
+    'evening_breeze': 'نسيم المساء',
+    'aurora': 'الشفق',
+    'morning_light': 'نور الصباح',
+    'soft_bell': 'جرس ناعم',
+    'chime': 'رنين',
+    'bell': 'جرس',
+    'alarm': 'منبّه',
+    'digital_alarm': 'منبّه رقمي',
+    'urgent': 'عاجل',
+    'wake_bell': 'جرس الاستيقاظ',
+  };
+
+  List<Widget> _reminderSound(BuildContext context, SettingsProvider st) {
+    final tones = NotificationService.alarmTones;
+    final current = tones.contains(st.alarmTone) ? st.alarmTone : tones.first;
+    return [
+      ListTile(
+        leading: const Icon(Icons.music_note_outlined),
+        title: const Text('نغمة التذكير'),
+        subtitle: DropdownButton<String>(
+          isExpanded: true,
+          value: current,
+          items: [
+            for (final t in tones)
+              DropdownMenuItem(value: t, child: Text(_toneNames[t] ?? t)),
+          ],
+          onChanged: (t) async {
+            if (t == null) return;
+            await st.setAlarmTone(t);
+            await NotificationService.instance.previewTone();
+          },
+        ),
+        trailing: IconButton(
+          tooltip: 'تجربة',
+          icon: const Icon(Icons.play_circle_outline),
+          onPressed: () async {
+            await NotificationService.instance.setAlarmVolume(st.reminderVolume);
+            await NotificationService.instance.previewTone();
+          },
+        ),
+      ),
+      ListTile(
+        leading: const Icon(Icons.volume_up_outlined),
+        title: Text('مستوى الصوت: ${st.reminderVolume}٪'),
+        subtitle: Slider(
+          min: 5,
+          max: 100,
+          divisions: 19,
+          label: '${st.reminderVolume}٪',
+          value: st.reminderVolume.toDouble().clamp(5, 100),
+          onChanged: (v) => st.setReminderVolume(v.round(), apply: false),
+          onChangeEnd: (v) async {
+            await st.setReminderVolume(v.round());
+            await NotificationService.instance.previewTone();
+          },
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Text(
+          'يُطبَّق على كل التذكيرات. مستوى الصوت هو صوت «المنبّه» في الجوال، فيتغيّر معه منبّه الساعة أيضًا.',
+          style: TextStyle(fontSize: 12),
+        ),
+      ),
+    ];
+  }
 
   // ===================== التحرير والعرض =====================
 

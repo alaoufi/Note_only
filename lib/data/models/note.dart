@@ -61,6 +61,9 @@ class Note {
   /// تذكير بسيط لهذه الملاحظة (وقت إشعار واحد). null = بلا تذكير.
   final DateTime? reminderAt;
 
+  /// نغمة التذكير: true = تتكرّر حتى الإيقاف، false = مرّة واحدة.
+  final bool reminderRepeatSound;
+
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -93,6 +96,7 @@ class Note {
     this.ruleOpacity,
     this.ruleLineHeight,
     this.reminderAt,
+    this.reminderRepeatSound = false,
     required this.createdAt,
     required this.updatedAt,
     this.tags = const [],
@@ -145,6 +149,7 @@ class Note {
       'rule_opacity': ruleOpacity,
       'rule_line_height': ruleLineHeight,
       'reminder_at': reminderAt?.millisecondsSinceEpoch,
+      'reminder_repeat_sound': reminderRepeatSound ? 1 : 0,
       'created_at': createdAt.millisecondsSinceEpoch,
       'updated_at': updatedAt.millisecondsSinceEpoch,
     };
@@ -182,6 +187,7 @@ class Note {
       reminderAt: map['reminder_at'] != null
           ? DateTime.fromMillisecondsSinceEpoch(map['reminder_at'] as int)
           : null,
+      reminderRepeatSound: (map['reminder_repeat_sound'] as int? ?? 0) == 1,
       // صفّ تالف أو ناقص لا يجب أن يُعطّل تحميل القائمة بأكملها؛ نرجع لقيمة آمنة.
       createdAt: DateTime.fromMillisecondsSinceEpoch(
           (map['created_at'] as int?) ?? 0),
@@ -225,6 +231,7 @@ class Note {
     double? ruleOpacity,
     double? ruleLineHeight,
     DateTime? reminderAt,
+    bool? reminderRepeatSound,
     bool clearReminder = false,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -256,6 +263,7 @@ class Note {
       ruleOpacity: ruleOpacity ?? this.ruleOpacity,
       ruleLineHeight: ruleLineHeight ?? this.ruleLineHeight,
       reminderAt: clearReminder ? null : (reminderAt ?? this.reminderAt),
+      reminderRepeatSound: reminderRepeatSound ?? this.reminderRepeatSound,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       tags: tags ?? this.tags,

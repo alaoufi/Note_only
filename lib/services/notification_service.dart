@@ -129,21 +129,37 @@ class NotificationService {
   // نطاق معرّفات مستقلّ (1<<29 + noteId): لا يتعارض مع المثبّتة (1<<30) ولا غيرها.
   static const int _noteRemBase = 1 << 29;
 
-  static const AndroidNotificationDetails _noteRemAndroid =
-      AndroidNotificationDetails(
-    'alaoufi_note_reminder',
-    'تذكيرات الملاحظات',
-    channelDescription: 'تذكير بسيط لملاحظة في وقت تختاره',
-    importance: Importance.high,
-    priority: Priority.high,
-    playSound: true,
-    enableVibration: true,
-  );
+  /// تفاصيل تذكير الملاحظة: بنغمة المنبّه المختارة في الإعدادات وعلى تيّار
+  /// المنبّه (يخضع لمستوى صوت التذكير). [repeatSound] = تتكرّر النغمة حتى يضغط
+  /// المستخدم «إيقاف» أو يفتح الإشعار (FLAG_INSISTENT)، وإلا تُعزف مرّة واحدة.
+  AndroidNotificationDetails _noteRemDetails(bool repeatSound) {
+    final isCustom = _tone == 'custom' && _customUri != null;
+    return AndroidNotificationDetails(
+      isCustom ? _customChannelId : 'alaoufi_alarm_$_tone',
+      isCustom ? 'المنبّه (نغمة مخصّصة)' : 'المنبّه ($_tone)',
+      channelDescription: 'تنبيهات المنبّه والتذكيرات',
+      importance: Importance.max,
+      priority: Priority.max,
+      category: AndroidNotificationCategory.alarm,
+      playSound: true,
+      sound: isCustom
+          ? UriAndroidNotificationSound(_customUri!)
+          : RawResourceAndroidNotificationSound(_tone),
+      audioAttributesUsage: AudioAttributesUsage.alarm,
+      enableVibration: true,
+      additionalFlags: repeatSound ? Int32List.fromList([4]) : null,
+      actions: const [
+        AndroidNotificationAction(_dismissAction, 'إيقاف',
+            showsUserInterface: false, cancelNotification: true),
+      ],
+    );
+  }
 
-  /// يجدول تذكيرًا بسيطًا لمرّة واحدة لملاحظة في وقت [when]؛ الضغط عليه يفتح الملاحظة.
+  /// يجدول تذكيرًا لمرّة واحدة لملاحظة في وقت [when]؛ الضغط عليه يفتح الملاحظة.
   /// يُعيد الجدولة (يلغي السابق) ولا يجدول وقتًا فات.
   Future<void> scheduleNoteReminder(
-      int noteId, DateTime when, String title, String body) async {
+      int noteId, DateTime when, String title, String body,
+      {bool repeatSound = false}) async {
     await init();
     final id = _noteRemBase + noteId;
     await _plugin.cancel(id);
@@ -154,10 +170,30 @@ class NotificationService {
       t,
       body.trim(),
       tz.TZDateTime.from(when, tz.local),
-      const NotificationDetails(android: _noteRemAndroid),
-      mode: AndroidScheduleMode.exactAllowWhileIdle,
+      NotificationDetails(android: _noteRemDetails(repeatSound)),
+      mode: AndroidScheduleMode.alarmClock,
       payload: 'note:$noteId',
     );
+  }
+
+  static const int _previewToneId = 200000002;
+
+  /// يعزف النغمة المختارة الآن (مرّة واحدة) بمستوى صوت التذكير — للتجربة من الإعدادات.
+  Future<void> previewTone() async {
+    await init();
+    await _plugin.cancel(_previewToneId);
+    await _plugin.show(_previewToneId, '🔔 تجربة نغمة التذكير',
+        'هذه هي النغمة ومستوى الصوت المختاران', NotificationDetails(android: _noteRemDetails(false)));
+  }
+
+  static const _volumeChannel = MethodChannel('com.mudhakkarati.app/alarm_volume');
+
+  /// يضبط مستوى صوت تيّار المنبّه في النظام إلى [percent]٪ (تُعزف عليه نغمة التذكير).
+  Future<void> setAlarmVolume(int percent) async {
+    try {
+      await _volumeChannel.invokeMethod('raise',
+          {'targetPercent': percent.clamp(5, 100), 'rampSeconds': 0});
+    } catch (_) {/* بعض الأجهزة تمنع تغيير الصوت — نتجاهل بأمان */}
   }
 
   /// يُلغي تذكير ملاحظة (عند إزالته أو حذف الملاحظة).

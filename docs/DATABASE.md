@@ -47,6 +47,7 @@
 | image_path / audio_path / pdf_path / drawing_path | TEXT | مسارات المرفقات (مفردة) |
 | attachments | TEXT | (v21) مرفقات متعددة كـ JSON (صور/PDF) |
 | reminder_at | INTEGER | (v19) تذكير بسيط للملاحظة (ملّي ثانية، null=بلا) |
+| reminder_repeat_sound | INTEGER | (v22) نغمة التذكير: 1 = تتكرّر حتى الإيقاف، 0 = مرّة واحدة |
 | bg_style | INTEGER = 0 | نمط صفحة الملاحظة 0..7 |
 | gradient | TEXT | تدرّج مُرمَّز `dir:c1,c2[,c3]` |
 | rule_on_line / rule_thickness / rule_opacity / rule_line_height | INT/REAL | إعدادات التسطير (nullable) |

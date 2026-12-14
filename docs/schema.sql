@@ -46,6 +46,7 @@ CREATE TABLE notes (
   rule_opacity REAL,
   rule_line_height REAL,
   reminder_at INTEGER,                        -- (v19) تذكير بسيط للملاحظة (epoch ms، null = بلا)
+  reminder_repeat_sound INTEGER NOT NULL DEFAULT 0, -- (v22) 1 = تكرار النغمة حتى الإيقاف
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE SET NULL
