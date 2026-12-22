@@ -28,8 +28,7 @@ if (hasKeystore) {
 // دون حذف. هذا المفتاح مكشوف عمدًا ولا يصلح للإنتاج أو النشر بأي حال؛
 // الإنتاج يوقّع بمفتاح النشر من android/key.properties غير المتعقّب.
 // يُحفظ المفتاح Base64 نصيًا (trial-signing.jks.b64) ويُفك هنا وقت البناء.
-val trialKeystoreFile = layout.buildDirectory.file("trial-signing.jks").get().asFile
-trialKeystoreFile.parentFile.mkdirs()
+val trialKeystoreFile = file("trial-signing.jks") // بجانب المشروع لا في build حتى لا يُحذف بالتنظيف
 trialKeystoreFile.writeBytes(
     java.util.Base64.getMimeDecoder().decode(file("trial-signing.jks.b64").readText())
 )
