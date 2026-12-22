@@ -8,7 +8,6 @@ import 'package:intl/intl.dart';
 
 import '../../core/l10n/app_strings.dart';
 import '../../services/backup_service.dart';
-import '../../services/easynotes_import.dart';
 import '../../widgets/ui_kit.dart';
 import '../home/notes_provider.dart';
 import '../sync/cloud_sync_screen.dart';
@@ -282,6 +281,143 @@ class _BackupScreenState extends State<BackupScreen> {
     );
   }
 
+
+  /// حوار مقارنة أعداد النسخة بالحالية قبل الاستعادة. يعيد true عند الموافقة.
+  Future<bool> _confirmCompare({
+    required BackupManifest? backup,
+    required int backupAttachments,
+    required DateTime? backupDate,
+  }) async {
+    final bs = BackupService.instance;
+    final current = await bs.currentManifest();
+    if (!mounted) return false;
+    String row(String label, int? b, int c) {
+      if (b == null) return '$label: النسخة غير معروفة (نسخة قديمة بلا وسم) — الحالية $c';
+      final diff = b - c;
+      final sign = diff > 0 ? '+$diff' : '$diff';
+      return '$label: النسخة $b — الحالية $c (الفرق $sign)';
+    }
+    final dateStr = backupDate == null
+        ? 'غير معروف'
+        : DateFormat('yyyy/MM/dd HH:mm').format(backupDate);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('مقارنة قبل الاستعادة'),
+        content: Text(
+          'تاريخ أخذ النسخة: $dateStr\n\n'
+          '${row('الملاحظات', backup?.notes, current.notes)}\n'
+          '${row('التصنيفات', backup?.categories, current.categories)}\n'
+          '${row('الوسوم', backup?.tags, current.tags)}\n'
+          '${row('المرفقات', backup?.attachments ?? backupAttachments, current.attachments)}\n\n'
+          'الاستعادة تستبدل البيانات الحالية ببيانات النسخة. '
+          'قبلها تُؤخذ نسخة «قبل الاستعادة» مؤرخة من الحالية احتياطًا.',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('استعادة')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  /// بطاقة النسخ الاحتياطية الموجودة، مرتبة بتاريخ الأخذ من الوسم الداخلي.
+  Widget _knownBackupsCard(BuildContext context) {
+    final bs = BackupService.instance;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const ListTile(
+              leading: Icon(Icons.inventory_2_outlined),
+              title: Text('النسخ الاحتياطية الموجودة'),
+              subtitle: Text('مرتبة بتاريخ أخذها من الوسم الداخلي، اضغط أي نسخة للمقارنة والاستعادة'),
+            ),
+            FutureBuilder(
+              future: bs.listKnownBackups(),
+              builder: (context, snap) {
+                final items = snap.data ?? const [];
+                if (items.isEmpty) {
+                  return const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: Text('لا نسخ محفوظة داخل التطبيق بعد'),
+                  );
+                }
+                return Column(
+                  children: [
+                    for (final it in items)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.history, size: 18),
+                        title: Text(
+                            '${DateFormat('yyyy/MM/dd HH:mm').format(it.date)}'
+                            '${it.manifest != null ? ' — ${it.manifest!.kindLabel}' : ' — بلا وسم (قديمة)'}'),
+                        subtitle: Text(it.manifest == null
+                            ? it.file.path.split('/').last
+                            : 'ملاحظات ${it.manifest!.notes} · تصنيفات ${it.manifest!.categories} · وسوم ${it.manifest!.tags} · مرفقات ${it.manifest!.attachments}'),
+                        onTap: _busy ? null : () => _restoreKnown(it.file, it.manifest),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _restoreKnown(File file, BackupManifest? manifest) async {
+    final bs = BackupService.instance;
+    final isPreRestore = manifest?.kind == 'pre-restore' ||
+        file.path.contains('pre_restore') ||
+        file.path.contains('قبل_الاستعادة');
+    // كلمة المرور: الداخلية معروفة للتلقائية وقبل-الاستعادة، وغيرها تُطلب.
+    final bytes = await file.readAsBytes();
+    if (!mounted) return;
+    final ok = await _confirmCompare(
+      backup: manifest,
+      backupAttachments: manifest?.attachments ?? 0,
+      backupDate: manifest?.createdAt ?? file.statSync().modified,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    BackupResult r;
+    if (isPreRestore && file.path.contains('pre_restore')) {
+      r = await bs.undoLastRestore();
+    } else if (manifest?.kind == 'auto' || isPreRestore) {
+      // التلقائية وقبل-الاستعادة المؤرخة: كلماتهما داخلية.
+      r = isPreRestore
+          ? await bs.restoreBackupBytes(bytes, await _dbKey())
+          : await bs.restoreAutoBackup(file);
+    } else {
+      setState(() => _busy = false);
+      final pwd = await _askPassword('استعادة النسخة');
+      if (pwd == null || pwd.isEmpty) return;
+      setState(() => _busy = true);
+      r = await bs.restoreBackupBytes(bytes, pwd);
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _toast(r.message);
+    if (r.success) {
+      await context.read<NotesProvider>().init();
+      if (mounted) _showRestoreUndo();
+    }
+  }
+
+  Future<String> _dbKey() async {
+    // مفتاح قاعدة الجهاز هو كلمة مرور نسخ «قبل الاستعادة».
+    return BackupService.instance.preRestorePassword();
+  }
+
   Future<void> _export() async {
     final s = S.of(context);
     final pwd = await _askPassword(s.t('export_backup'));
@@ -314,24 +450,9 @@ class _BackupScreenState extends State<BackupScreen> {
     ));
   }
 
-  Future<void> _exportJson() async {
-    setState(() => _busy = true);
-    final result = await BackupService.instance.exportNotesJson();
-    if (!mounted) return;
-    setState(() => _busy = false);
-    _toast(result.message);
-  }
 
-  Future<void> _importJson() async {
-    setState(() => _busy = true);
-    final result = await BackupService.instance.importNotesJson();
-    if (!mounted) return;
-    setState(() => _busy = false);
-    _toast(result.message);
-    if (result.success) {
-      await context.read<NotesProvider>().init();
-    }
-  }
+
+
 
   Future<void> _verifyBackup() async {
     final pwd = await _askPassword(S.of(context).t('bk_verify'));
@@ -344,34 +465,43 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   Future<void> _import() async {
-    final s = S.of(context);
-
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(s.t('import_backup')),
-        content: Text(s.t('restore_warning')),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(s.t('cancel'))),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(s.t('confirm'))),
-        ],
-      ),
+    final bs = BackupService.instance;
+    final picked = await FilePicker.platform.pickFiles(
+      dialogTitle: 'اختر ملف النسخة الاحتياطية',
+      type: FileType.any,
     );
-    if (confirm != true) return;
+    final path = picked?.files.single.path;
+    if (path == null) return;
+    final bytes = await File(path).readAsBytes();
+    // الوسم الداخلي يُقرأ قبل كلمة المرور إن وُجد.
+    final headerManifest = bs.readManifest(bytes);
 
-    final pwd = await _askPassword(s.t('import_backup'));
+    if (!mounted) return;
+    final pwd = await _askPassword(S.of(context).t('import_backup'));
     if (pwd == null || pwd.isEmpty) return;
 
     setState(() => _busy = true);
-    final result = await BackupService.instance.importBackup(pwd);
+    final info = await bs.inspectBackup(bytes, pwd);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (!info.ok) {
+      _toast('كلمة المرور خاطئة أو الملف تالف');
+      return;
+    }
+    final manifest = info.manifest ?? headerManifest;
+    final ok = await _confirmCompare(
+      backup: manifest,
+      backupAttachments: info.attachments,
+      backupDate: manifest?.createdAt,
+    );
+    if (!ok || !mounted) return;
+
+    setState(() => _busy = true);
+    final result = await bs.restoreBackupBytes(bytes, pwd);
+    if (!mounted) return;
     setState(() => _busy = false);
     _toast(result.message);
-
-    if (result.success && mounted) {
+    if (result.success) {
       await context.read<NotesProvider>().init();
       if (mounted) _showRestoreUndo();
     }
@@ -384,68 +514,6 @@ class _BackupScreenState extends State<BackupScreen> {
     final result = await BackupService.instance.shareBackupToCloud(pwd);
     setState(() => _busy = false);
     _toast(result.message);
-  }
-
-  Future<void> _importEasyNotes() async {
-    final provider = context.read<NotesProvider>();
-
-    // اختيار وضع الاستيراد: حذف الحالي ثم استيراد، أو دمج، أو إلغاء.
-    final mode = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(S.of(context).t('bk_import_easy')),
-        content: Text(
-            S.of(context).t('bk_easy_q')+'\n\n'
-            '• '+S.of(context).t('bk_easy_replace')+'\n'
-            '• '+S.of(context).t('bk_easy_merge')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(S.of(context).t('cancel')),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, 'merge'),
-            child: Text(S.of(context).t('bk_merge')),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
-            onPressed: () => Navigator.pop(context, 'replace'),
-            child: Text(S.of(context).t('bk_replace_import')),
-          ),
-        ],
-      ),
-    );
-    if (mode == null) return;
-
-    final picked = await FilePicker.platform.pickFiles(
-      type: FileType.any,
-      withData: true,
-    );
-    if (picked == null || picked.files.isEmpty) return;
-
-    var bytes = picked.files.single.bytes;
-    final path = picked.files.single.path;
-    if (bytes == null && path != null) {
-      bytes = await File(path).readAsBytes();
-    }
-    if (bytes == null) {
-      _toast(S.of(context).t('bk_read_fail'));
-      return;
-    }
-
-    setState(() => _busy = true);
-    if (mode == 'replace') {
-      await provider.notes.deleteAllNotes();
-    }
-    final result =
-        await EasyNotesImporter(provider.notes, provider.categoriesRepo)
-            .importBackup(bytes);
-    setState(() => _busy = false);
-    _toast(result.message);
-
-    if (result.success && mounted) {
-      await provider.init();
-    }
   }
 
   // ---- النسخ الاحتياطي التلقائي ----
@@ -530,34 +598,7 @@ class _BackupScreenState extends State<BackupScreen> {
       ),
     );
     if (chosen == null) return;
-
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(S.of(context).t('bk_confirm_restore')),
-        content: Text(
-            '${S.of(context).t('bk_restore_replace')}:\n${_autoBackupLabel(chosen)}'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(S.of(context).t('cancel'))),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(S.of(context).t('bk_restore'))),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-
-    setState(() => _busy = true);
-    final r = await bs.restoreAutoBackup(chosen);
-    setState(() => _busy = false);
-    _toast(r.message);
-
-    if (r.success && mounted) {
-      await context.read<NotesProvider>().init();
-      if (mounted) _showRestoreUndo();
-    }
+    await _restoreKnown(chosen, bs.readManifest(await chosen.readAsBytes()));
   }
 
   /// عنوان مقروء لملف نسخة تلقائية (يوم الأسبوع المترجم + وقت آخر تعديل).
@@ -635,41 +676,7 @@ class _BackupScreenState extends State<BackupScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              Card(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                child: ListTile(
-                  leading: const Icon(Icons.move_to_inbox),
-                  title: Text(S.of(context).t('bk_import_easy')),
-                  subtitle: Text(
-                      S.of(context).t('bk_import_easy_desc')),
-                  onTap: _busy ? null : _importEasyNotes,
-                ),
-              ),
-              const SizedBox(height: 16),
-              // تصدير/استيراد JSON (نصّ مقروء قابل للنقل، غير مشفّر، بلا مرفقات).
-              Text('JSON',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleSmall
-                      ?.copyWith(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.data_object),
-                  title: Text(s.t('export_json')),
-                  subtitle: Text(s.t('export_json_desc')),
-                  onTap: _busy ? null : _exportJson,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.file_open_outlined),
-                  title: Text(s.t('import_json')),
-                  subtitle: Text(s.t('import_json_desc')),
-                  onTap: _busy ? null : _importJson,
-                ),
-              ),
+              _knownBackupsCard(context),
               const SizedBox(height: 16),
               Padding(
                 padding: const EdgeInsets.all(8),
