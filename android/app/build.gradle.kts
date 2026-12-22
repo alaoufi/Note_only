@@ -22,6 +22,18 @@ if (hasKeystore) {
         "تُثبَّت التحديثات فوق القديم دون فقدان بيانات المستخدمين.")
 }
 
+
+// ⚠️ مفتاح توقيع تجريبي علني خاص بفرع trial-side-by-side وحزمة
+// com.alaoufi.notes.trial فقط، حتى تُثبَّت تحديثات التجريبية فوق المثبتة
+// دون حذف. هذا المفتاح مكشوف عمدًا ولا يصلح للإنتاج أو النشر بأي حال؛
+// الإنتاج يوقّع بمفتاح النشر من android/key.properties غير المتعقّب.
+// يُحفظ المفتاح Base64 نصيًا (trial-signing.p12.b64) ويُفك هنا وقت البناء.
+val trialKeystoreFile = layout.buildDirectory.file("trial-signing.p12").get().asFile
+trialKeystoreFile.parentFile.mkdirs()
+trialKeystoreFile.writeBytes(
+    java.util.Base64.getMimeDecoder().decode(file("trial-signing.p12.b64").readText())
+)
+
 android {
     namespace = "com.mudhakkarati.app"
     compileSdk = 36 // مطلوب من بعض الإضافات (flutter_plugin_android_lifecycle)
@@ -53,6 +65,13 @@ android {
     // المفتاح دائمًا — كي تُثبَّت التحديثات فوق بعضها بلا خطأ «توقيع غير متطابق» —
     // ضع alaoufi-release.jks و key.properties محليًّا (من نسختك الاحتياطية).
     signingConfigs {
+        create("trial") {
+            storeFile = trialKeystoreFile
+            storePassword = "trial-notes-signing"
+            keyAlias = "trial"
+            keyPassword = "trial-notes-signing"
+            storeType = "PKCS12"
+        }
         if (hasKeystore) {
             create("release") {
                 storeFile = file(keystoreProperties["storeFile"] as String)
@@ -64,15 +83,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("trial")
+        }
         release {
             // عند غياب key.properties نرجع لتوقيع debug كي لا ينكسر البناء أثناء
             // التطوير — لكن **الإصدار الرسميّ يجب أن يُبنى مع key.properties** كي
             // يوقَّع بمفتاح النشر الصحيح.
-            signingConfig = if (hasKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("trial") // فرع تجريبي فقط
             // نعطّل التقليص حتى لا تُحذف أكواد تحتاجها الإضافات (سبب محتمل للانهيار).
             isMinifyEnabled = false
             isShrinkResources = false
