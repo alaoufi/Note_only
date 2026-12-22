@@ -21,7 +21,7 @@ const bool kStoreBilling =
 
 /// نسخة مفتوحة بلا أي بوّابة (لا اشتراك ولا تفعيل) — للاستخدام الشخصيّ.
 /// ابنِ بـ: --dart-define=OPEN=true
-const bool kOpenBuild = bool.fromEnvironment('OPEN', defaultValue: false);
+const bool kOpenBuild = bool.fromEnvironment('OPEN', defaultValue: true); // فرع تجريبي: بلا بوابة تفعيل
 
 class MudhakkaratiApp extends StatefulWidget {
   const MudhakkaratiApp({super.key});
