@@ -20,8 +20,11 @@ import '../data/models/reminder.dart';
 import '../data/repositories/category_repository.dart';
 import '../data/repositories/note_repository.dart';
 import '../data/repositories/reminder_repository.dart';
+import 'backup_manifest.dart';
 import 'encryption_service.dart';
 import 'file_service.dart';
+
+export 'backup_manifest.dart' show BackupManifest;
 
 /// نتيجة عملية النسخ الاحتياطي.
 class BackupResult {
@@ -270,7 +273,7 @@ class BackupService {
       if (pwd == null || pwd.isEmpty) {
         return const BackupResult(false, 'لم تُضبط كلمة مرور النسخ التلقائي');
       }
-      final encrypted = await _buildEncrypted(pwd);
+      final encrypted = await _buildEncrypted(pwd, kind: 'auto');
       // تحقّق من سلامة النسخة قبل كتابتها (حتى لا تُستبدل نسخة سليمة بأخرى تالفة).
       if (!await _verifyEncrypted(encrypted, pwd)) {
         return const BackupResult(false, 'فشل التحقّق من سلامة النسخة التلقائية');
@@ -322,14 +325,23 @@ class BackupService {
   Future<void> _safetySnapshotBeforeRestore() async {
     try {
       final pwd = await DbKeyManager.instance.getOrCreateKey();
-      final encrypted = await _buildEncrypted(pwd);
+      final encrypted = await _buildEncrypted(pwd, kind: 'pre-restore');
       final dir = await autoBackupDir();
+      // نسخة باسم يوضح الوقت وأنها قبل الاستعادة (تظهر في قائمة النسخ).
+      final stamp = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
+      await File(p.join(dir.path, 'قبل_الاستعادة_$stamp.$_ext'))
+          .writeAsBytes(encrypted, flush: true);
+      // ونسخة ثابتة الاسم لزر التراجع الفوري.
       final file = File(p.join(dir.path, '$_safetyName.$_ext'));
       await file.writeAsBytes(encrypted, flush: true);
     } catch (_) {
       // لقطة الأمان ليست حرجة؛ لا نمنع الاستعادة إن فشلت.
     }
   }
+
+  /// كلمة مرور نسخ «قبل الاستعادة» الداخلية (مفتاح قاعدة الجهاز).
+  Future<String> preRestorePassword() =>
+      DbKeyManager.instance.getOrCreateKey();
 
   Future<bool> hasPreRestoreSnapshot() async {
     try {
@@ -356,52 +368,111 @@ class BackupService {
     }
   }
 
+
+  /// أعداد البيانات الحالية (للوَسم والمقارنة قبل الاستعادة).
+  Future<BackupManifest> currentManifest({String kind = 'manual'}) async {
+    var notes = 0, cats = 0, tags = 0, atts = 0;
+    try {
+      final db = await AppDatabase.instance.database;
+      Future<int> count(String sql) async {
+        final rows = await db.rawQuery(sql);
+        return (rows.first.values.first as num?)?.toInt() ?? 0;
+      }
+      notes = await count('SELECT COUNT(*) FROM notes WHERE is_deleted = 0');
+      cats = await count('SELECT COUNT(*) FROM categories');
+      tags = await count('SELECT COUNT(*) FROM tags');
+    } catch (_) {/* الأعداد للعرض فقط؛ لا تُعطّل النسخ */}
+    try {
+      final attDir = await FileService.instance.attachmentsDir();
+      if (await attDir.exists()) {
+        atts = attDir.listSync().whereType<File>().length;
+      }
+    } catch (_) {}
+    return BackupManifest(
+      createdAt: DateTime.now(),
+      notes: notes,
+      categories: cats,
+      tags: tags,
+      attachments: atts,
+      kind: kind,
+    );
+  }
+
+  /// يقرأ وسم نسخة من بايتاتها دون فك تشفير (null للنسخ القديمة بلا وسم).
+  BackupManifest? readManifest(List<int> bytes) =>
+      readManifestHeader(bytes);
+
+  /// نسخة معروفة في مجلد النسخ: ملفها ووسمها الداخلي إن وُجد.
+  Future<List<({File file, BackupManifest? manifest, DateTime date})>>
+      listKnownBackups() async {
+    final dir = await autoBackupDir();
+    if (!await dir.exists()) return [];
+    final out = <({File file, BackupManifest? manifest, DateTime date})>[];
+    for (final e in dir.listSync().whereType<File>()) {
+      if (!e.path.endsWith('.$_ext')) continue;
+      if (p.basename(e.path) == '$_safetyName.$_ext') continue; // للتراجع الفوري فقط
+      BackupManifest? m;
+      try {
+        final raf = await e.open();
+        final head = await raf.read(8192);
+        await raf.close();
+        m = readManifestHeader(head);
+      } catch (_) {}
+      out.add((
+        file: e,
+        manifest: m,
+        date: m?.createdAt ?? e.statSync().modified,
+      ));
+    }
+    out.sort((a, b) => b.date.compareTo(a.date));
+    return out;
+  }
+
+  /// فحص نسخة قبل الاستعادة: يتحقق من كلمة المرور ويعيد وسمها
+  /// (من الترويسة، أو من داخل الأرشيف، أو null لنسخة قديمة بلا وسم)
+  /// دون أي تعديل على البيانات الحالية.
+  Future<({bool ok, BackupManifest? manifest, int attachments})>
+      inspectBackup(Uint8List bytes, String password) async {
+    try {
+      final zipped = await EncryptionService.instance
+          .decryptBytesAsync(stripManifestHeader(bytes), password);
+      final archive = ZipDecoder().decodeBytes(zipped);
+      var hasDb = false;
+      var atts = 0;
+      BackupManifest? m = readManifestHeader(bytes);
+      for (final f in archive) {
+        if (!f.isFile) continue;
+        if (f.name == 'database.db') hasDb = true;
+        if (f.name.startsWith('attachments/')) atts++;
+        if (f.name == 'manifest.json' && m == null) {
+          m = BackupManifest.fromJson(
+              jsonDecode(utf8.decode(f.content as List<int>)));
+        }
+      }
+      return (ok: hasDb, manifest: m, attachments: atts);
+    } catch (_) {
+      return (ok: false, manifest: null, attachments: 0);
+    }
+  }
+
+  /// استعادة من بايتات نسخة بعد موافقة المستخدم على المقارنة:
+  /// يأخذ أولًا نسخة «قبل الاستعادة» مؤرخة من الحالية، ثم يستعيد.
+  Future<BackupResult> restoreBackupBytes(
+      Uint8List bytes, String password) async {
+    await _safetySnapshotBeforeRestore();
+    return _restoreFromBytes(bytes, password);
+  }
+
   /// إنشاء نسخة احتياطية مشفّرة وحفظها عبر منتقي الملفات.
   Future<BackupResult> exportBackup(String password) async {
     try {
-      final archive = Archive();
+      final encrypted = await _buildEncrypted(password, kind: 'manual');
 
-      // 1) قاعدة البيانات.
-      final dbPath = await AppDatabase.instance.path;
-      final dbFile = File(dbPath);
-      if (await dbFile.exists()) {
-        final bytes = await dbFile.readAsBytes();
-        archive.addFile(ArchiveFile('database.db', bytes.length, bytes));
-      }
-
-      // 1ب) مفتاح تشفير القاعدة (محميّ أصلًا بكلمة مرور النسخة) — ليعمل
-      // فكّ التشفير عند الاستعادة على أي جهاز.
-      final key = await DbKeyManager.instance.getOrCreateKey();
-      final keyBytes = utf8.encode(key);
-      archive.addFile(ArchiveFile('dbkey.txt', keyBytes.length, keyBytes));
-
-      // 2) كل المرفقات.
-      final attDir = await FileService.instance.attachmentsDir();
-      if (await attDir.exists()) {
-        for (final entity in attDir.listSync()) {
-          if (entity is File) {
-            final bytes = await entity.readAsBytes();
-            final name = 'attachments/${p.basename(entity.path)}';
-            archive.addFile(ArchiveFile(name, bytes.length, bytes));
-          }
-        }
-      }
-
-      final zipped = ZipEncoder().encode(archive);
-      if (zipped == null) {
-        return const BackupResult(false, 'تعذّر إنشاء الأرشيف');
-      }
-
-      // 3) التشفير (في عزلة كي لا يتجمّد التطبيق أثناء اشتقاق المفتاح).
-      final encrypted = await EncryptionService.instance
-          .encryptBytesAsync(Uint8List.fromList(zipped), password);
-
-      // 3ب) تحقّق فوريّ من سلامة النسخة (فكّ تشفير اختباريّ) قبل إعلان النجاح.
+      // تحقّق فوريّ من سلامة النسخة (فكّ تشفير اختباريّ) قبل إعلان النجاح.
       if (!await _verifyEncrypted(encrypted, password)) {
         return const BackupResult(false, 'فشل التحقّق من سلامة النسخة');
       }
 
-      // 4) الحفظ: نكتب أولًا في الملفات المؤقتة ثم نتيح حفظه للمستخدم.
       final stamp = DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now());
       final fileName = 'Mulahazat_$stamp.$_ext';
 
@@ -569,7 +640,7 @@ class BackupService {
   /// (Google Drive / سحابة هواوي / Telegram / البريد...) بضغطة واحدة.
   Future<BackupResult> shareBackupToCloud(String password) async {
     try {
-      final encrypted = await _buildEncrypted(password);
+      final encrypted = await _buildEncrypted(password, kind: 'share');
       if (!await _verifyEncrypted(encrypted, password)) {
         return const BackupResult(false, 'فشل التحقّق من سلامة النسخة');
       }
@@ -592,7 +663,8 @@ class BackupService {
   }
 
   /// يبني أرشيف (قاعدة بيانات + مرفقات) مشفّرًا بكلمة المرور.
-  Future<Uint8List> _buildEncrypted(String password) async {
+  Future<Uint8List> _buildEncrypted(String password,
+      {String kind = 'manual'}) async {
     final archive = Archive();
     final dbPath = await AppDatabase.instance.path;
     final dbFile = File(dbPath);
@@ -613,10 +685,15 @@ class BackupService {
         }
       }
     }
+    // الوسم الداخلي: داخل الأرشيف المشفّر وترويسة الملف معًا.
+    final manifest = await currentManifest(kind: kind);
+    final mBytes = utf8.encode(jsonEncode(manifest.toJson()));
+    archive.addFile(ArchiveFile('manifest.json', mBytes.length, mBytes));
     final zipped = ZipEncoder().encode(archive);
     if (zipped == null) throw Exception('تعذّر إنشاء الأرشيف');
-    return EncryptionService.instance
+    final encrypted = await EncryptionService.instance
         .encryptBytesAsync(Uint8List.fromList(zipped), password);
+    return wrapWithManifest(encrypted, manifest);
   }
 
   /// يتيح للمستخدم اختيار ملفّ نسخة والتأكّد من سلامته (فكّ تشفير اختباريّ) دون
@@ -719,7 +796,7 @@ class BackupService {
   Future<bool> _verifyEncrypted(Uint8List encrypted, String password) async {
     try {
       final zipped = await EncryptionService.instance
-          .decryptBytesAsync(encrypted, password);
+          .decryptBytesAsync(stripManifestHeader(encrypted), password);
       final archive = ZipDecoder().decodeBytes(zipped);
       for (final f in archive) {
         if (f.isFile && f.name == 'database.db') {
@@ -740,7 +817,7 @@ class BackupService {
     late Uint8List zipped;
     try {
       zipped = await EncryptionService.instance
-          .decryptBytesAsync(encrypted, password);
+          .decryptBytesAsync(stripManifestHeader(encrypted), password);
     } catch (_) {
       return const BackupResult(false, 'كلمة المرور خاطئة أو الملف تالف');
     }
