@@ -39,8 +39,8 @@ android {
         //   flutter build apk --android-project-arg=appId=com.alaoufi.notes.personal
         // (الاسم العربي معرّف هنا لا في سطر الأوامر كي لا يتلف ترميزه.)
         val customAppId = project.findProperty("appId") as String?
-        applicationId = customAppId ?: "com.alaoufi.notes"
-        manifestPlaceholders["appLabel"] = if (customAppId == null) "ملاحظات" else "مذكراتي"
+        applicationId = customAppId ?: "com.alaoufi.notes.trial"
+        manifestPlaceholders["appLabel"] = when (customAppId) { null -> "ملاحظات تجريبي"; "com.alaoufi.notes.trial" -> "ملاحظات تجريبي"; else -> "مذكراتي" }
         minSdk = 26 // Android 8.0
         // مستوى مستهدف حديث مطلوب لقبول Google Play (يتطلب 34+ للتطبيقات الجديدة).
         targetSdk = 35
