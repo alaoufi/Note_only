@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mudhakkarati/data/models/enums.dart';
 import 'package:mudhakkarati/data/models/reminder.dart';
+import 'package:mudhakkarati/data/repositories/reminder_repository.dart';
+import 'package:mudhakkarati/features/editor/note_reminders_sheet.dart';
 
 void main() {
   group('Reminder serialization roundtrip', () {
@@ -110,6 +112,27 @@ void main() {
           expect(base + k * stride, lessThanOrEqualTo(maxId),
               reason: 'base $base k $k يتجاوز 32-بت');
         }
+      }
+    });
+  });
+
+  group('nextNotificationIdFromMax', () {
+    test('starts at 1000 and increments below 2^26', () {
+      expect(ReminderRepository.nextNotificationIdFromMax(null), 1000);
+      expect(ReminderRepository.nextNotificationIdFromMax(1000), 1001);
+      expect(ReminderRepository.nextNotificationIdFromMax(5), 1000);
+      expect(
+          ReminderRepository.nextNotificationIdFromMax((1 << 26) - 1), 1000);
+    });
+  });
+
+  group('reminder labels', () {
+    test('every repeat/importance has an Arabic label', () {
+      for (final r in ReminderRepeat.values) {
+        expect(reminderRepeatLabel(r), isNotEmpty);
+      }
+      for (final i in ReminderImportance.values) {
+        expect(reminderImportanceLabel(i), isNotEmpty);
       }
     });
   });

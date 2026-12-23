@@ -33,9 +33,27 @@ class ReminderRepository {
   /// كل تذكيرات الملاحظة (قد تكون أكثر من واحد عند الأسبوعي بأيام متعددة).
   Future<List<Reminder>> getAllForNote(int noteId) async {
     final db = await _db;
-    final rows = await db
-        .query('reminders', where: 'note_id = ?', whereArgs: [noteId]);
+    final rows = await db.query('reminders',
+        where: 'note_id = ?', whereArgs: [noteId], orderBy: 'time ASC');
     return rows.map(Reminder.fromMap).toList();
+  }
+
+  /// معرّف إشعار جديد لا يتعارض مع أي تذكير محفوظ. يبقى دون 2^26 حتى
+  /// تعمل إعادات «عدم النسيان» والتنبيهات المسبقة في NotificationService
+  /// (تشترط base < 1<<26) وتبقى كل المعرّفات التابعة ضمن 32-بت.
+  static int nextNotificationIdFromMax(int? maxId) {
+    const cap = (1 << 26) - 1;
+    final next = (maxId ?? 999) + 1;
+    return next > cap ? 1000 : (next < 1000 ? 1000 : next);
+  }
+
+  Future<int> nextNotificationId() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+        'SELECT MAX(notification_id) AS m FROM reminders '
+        'WHERE notification_id < ?',
+        [1 << 26]);
+    return nextNotificationIdFromMax(rows.first['m'] as int?);
   }
 
   Future<int> insert(Reminder reminder) async {

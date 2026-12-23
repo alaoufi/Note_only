@@ -33,6 +33,7 @@ import '../security/note_unlock.dart';
 import '../settings/settings_provider.dart';
 import '../../services/notification_service.dart';
 import 'editor_attachments.dart';
+import 'note_reminders_sheet.dart';
 import 'rich_text_field.dart';
 
 /// محرّر الملاحظة لكل الأنواع، مع حفظ تلقائي أثناء الكتابة.
@@ -392,39 +393,55 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
   Future<void> _onReminderPressed() async {
-    if (!_hasActiveReminder) {
-      await _pickReminder();
-      return;
-    }
     final choice = await showModalBottomSheet<String>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading:
-                const Icon(Icons.notifications_active, color: Colors.amber),
-            title: Text('تذكير: ${_fmtReminder(_note.reminderAt!)}'),
-            subtitle: Text(_note.reminderRepeatSound
-                ? 'النغمة: تتكرّر حتى الإيقاف'
-                : 'النغمة: مرّة واحدة'),
-          ),
-          const Divider(height: 1),
+          if (_hasActiveReminder) ...[
+            ListTile(
+              leading:
+                  const Icon(Icons.notifications_active, color: Colors.amber),
+              title: Text('تذكير بسيط: ${_fmtReminder(_note.reminderAt!)}'),
+              subtitle: Text(_note.reminderRepeatSound
+                  ? 'النغمة: تتكرّر حتى الإيقاف'
+                  : 'النغمة: مرّة واحدة'),
+            ),
+            const Divider(height: 1),
+          ],
           ListTile(
             leading: const Icon(Icons.edit_calendar_outlined),
-            title: const Text('تغيير الوقت'),
+            title: Text(_hasActiveReminder
+                ? 'تغيير وقت التذكير البسيط'
+                : 'تذكير بسيط (يوم ووقت)'),
             onTap: () => Navigator.pop(ctx, 'change'),
           ),
           ListTile(
-            leading: const Icon(Icons.notifications_off_outlined,
-                color: Colors.red),
-            title: const Text('إزالة التذكير'),
-            onTap: () => Navigator.pop(ctx, 'remove'),
+            leading: const Icon(Icons.notifications_active_outlined),
+            title: const Text('تنبيهات متعددة احترافية'),
+            subtitle: const Text('قائمة تنبيهات بتكرار وأهمية لكل تنبيه'),
+            onTap: () => Navigator.pop(ctx, 'multi'),
           ),
+          if (_hasActiveReminder)
+            ListTile(
+              leading: const Icon(Icons.notifications_off_outlined,
+                  color: Colors.red),
+              title: const Text('إزالة التذكير البسيط'),
+              onTap: () => Navigator.pop(ctx, 'remove'),
+            ),
         ]),
       ),
     );
     if (choice == 'change') await _pickReminder();
     if (choice == 'remove') await _removeReminder();
+    if (choice == 'multi') {
+      await _ensureSaved();
+      if (!mounted || _note.id == null) return;
+      final body = _note.type == NoteType.text
+          ? richToPlainText(_note.content)
+          : _note.title;
+      await showNoteRemindersSheet(context,
+          noteId: _note.id!, noteTitle: _note.title, noteBody: body);
+    }
   }
 
   Future<void> _pickReminder() async {
