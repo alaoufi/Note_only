@@ -21,6 +21,39 @@ class BackupScreen extends StatefulWidget {
 
 class _BackupScreenState extends State<BackupScreen> {
   bool _busy = false;
+  // قسم واحد مفتوح افتراضيًا لتخفيف زحمة البيانات.
+  String _openSection = 'recent';
+
+  /// قسم قابل للتمدد والانكماش بملخص سطر واحد عند الانكماش.
+  /// فتح قسم يغلق غيره، والمحتوى والوظائف كما هي دون تغيير سلوك.
+  Widget _section({
+    required String id,
+    required IconData icon,
+    required String title,
+    required String summary,
+    required List<Widget> children,
+  }) {
+    final open = _openSection == id;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: ValueKey('bk-section-$id-$open'),
+        initiallyExpanded: open,
+        leading: Icon(icon),
+        title: Text(title,
+            style: Theme.of(context).textTheme.titleSmall),
+        subtitle: open
+            ? null
+            : Text(summary,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+        onExpansionChanged: (expanded) =>
+            setState(() => _openSection = expanded ? id : ''),
+        childrenPadding:
+            const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        children: children,
+      ),
+    );
+  }
 
   // حالة النسخ الاحتياطي التلقائي.
   bool _autoEnabled = false;
@@ -157,15 +190,6 @@ class _BackupScreenState extends State<BackupScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Icon(Icons.history, size: 20),
-                const SizedBox(width: 8),
-                Text(S.of(context).t('bk_recent'),
-                    style: Theme.of(context).textTheme.titleSmall),
-              ],
-            ),
-            const SizedBox(height: 8),
             FutureBuilder<List<DateTime?>>(
               future: Future.wait([
                 bs.lastLocalBackup(),
@@ -216,13 +240,6 @@ class _BackupScreenState extends State<BackupScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(children: [
-              const Icon(Icons.monitor_heart_outlined, size: 20),
-              const SizedBox(width: 8),
-              Text('صحة البيانات',
-                  style: Theme.of(context).textTheme.titleSmall),
-            ]),
-            const SizedBox(height: 8),
             FutureBuilder(
               future: Future.wait<dynamic>(
                   [bs.dataHealth(), bs.latestKnownBackupDate()]),
@@ -421,11 +438,6 @@ class _BackupScreenState extends State<BackupScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const ListTile(
-              leading: Icon(Icons.inventory_2_outlined),
-              title: Text('النسخ الاحتياطية الموجودة'),
-              subtitle: Text('مرتبة بتاريخ أخذها من الوسم الداخلي، اضغط أي نسخة للمقارنة والاستعادة'),
-            ),
             FutureBuilder(
               future: bs.listKnownBackups(),
               builder: (context, snap) {
@@ -786,53 +798,85 @@ class _BackupScreenState extends State<BackupScreen> {
               ListView(
                 padding: const EdgeInsets.all(16),
             children: [
-              _statusCard(context),
-              const SizedBox(height: 8),
-              _dataHealthCard(context),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.upload_file),
-                  title: Text(s.t('export_backup')),
-                  subtitle: Text(
-                      S.of(context).t('bk_export_desc')),
-                  onTap: _busy ? null : _export,
-                ),
+              _section(
+                id: 'recent',
+                icon: Icons.history,
+                title: 'آخر النسخ',
+                summary: 'محلي · سحابي · تلقائي · آخر استعادة',
+                children: [_statusCard(context)],
               ),
               const SizedBox(height: 8),
-              Card(
-                color: Theme.of(context).colorScheme.primaryContainer,
-                child: ListTile(
-                  leading: const Icon(Icons.cloud_upload_outlined),
-                  title: Text(S.of(context).t('bk_share_cloud')),
-                  subtitle: const Text(
-                      'مشاركة ملف النسخة الشاملة عبر نظام المشاركة — اختر سحابة هواوي (يدويًا دون تسجيل داخل التطبيق) أو Google Drive أو أي تطبيق'),
-                  onTap: _busy ? null : _shareToCloud,
-                ),
+              _section(
+                id: 'health',
+                icon: Icons.monitor_heart_outlined,
+                title: 'صحة البيانات',
+                summary: 'أعداد كل وعاء ومطابقتها وحداثة آخر نسخة',
+                children: [_dataHealthCard(context)],
               ),
               const SizedBox(height: 8),
-              _autoBackupCard(context),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.download),
-                  title: Text(s.t('import_backup')),
-                  subtitle: Text(
-                      S.of(context).t('bk_import_desc')),
-                  onTap: _busy ? null : _import,
-                ),
+              _section(
+                id: 'known',
+                icon: Icons.inventory_2_outlined,
+                title: 'النسخ الاحتياطية الموجودة',
+                summary: 'مرتبة بتاريخ الأخذ من الوسم الداخلي',
+                children: [_knownBackupsCard(context)],
               ),
               const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.verified_outlined),
-                  title: Text(S.of(context).t('bk_verify')),
-                  subtitle: const Text('فحص ملف نسخة ومقارنته بالحالية — تقرير دون استعادة ودون لمس البيانات'),
-                  onTap: _busy ? null : _verifyBackup,
-                ),
+              _section(
+                id: 'auto',
+                icon: Icons.autorenew,
+                title: 'نسخ احتياطي تلقائي',
+                summary: _autoEnabled
+                    ? 'مفعّل · ${_autoInterval == 1 ? 'يومي' : 'أسبوعي'} · $_autoCount نسخة محفوظة'
+                    : 'موقوف · فعّله لحماية صامتة بعد التعديل',
+                children: [_autoBackupCard(context)],
               ),
               const SizedBox(height: 8),
-              _knownBackupsCard(context),
+              _section(
+                id: 'actions',
+                icon: Icons.save_outlined,
+                title: 'إنشاء ومشاركة واستعادة',
+                summary: 'نسخة يدوية · مشاركة سحابية · استيراد · تحقق',
+                children: [
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.upload_file),
+                      title: Text(s.t('export_backup')),
+                      subtitle: Text(S.of(context).t('bk_export_desc')),
+                      onTap: _busy ? null : _export,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    child: ListTile(
+                      leading: const Icon(Icons.cloud_upload_outlined),
+                      title: Text(S.of(context).t('bk_share_cloud')),
+                      subtitle: const Text(
+                          'مشاركة ملف النسخة الشاملة عبر نظام المشاركة — اختر سحابة هواوي (يدويًا دون تسجيل داخل التطبيق) أو Google Drive أو أي تطبيق'),
+                      onTap: _busy ? null : _shareToCloud,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.download),
+                      title: Text(s.t('import_backup')),
+                      subtitle: Text(S.of(context).t('bk_import_desc')),
+                      onTap: _busy ? null : _import,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.verified_outlined),
+                      title: Text(S.of(context).t('bk_verify')),
+                      subtitle: const Text('فحص ملف نسخة ومقارنته بالحالية — تقرير دون استعادة ودون لمس البيانات'),
+                      onTap: _busy ? null : _verifyBackup,
+                    ),
+                  ),
+                ],
+              ),
               const SizedBox(height: 16),
               Padding(
                 padding: const EdgeInsets.all(8),
