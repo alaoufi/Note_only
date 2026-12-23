@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/security_service.dart';
 import 'live_test_engine.dart';
 
 /// شاشة «الاختبار الحي»: تشغّل سيناريوهات استقرار ببيانات تجريبية
@@ -30,6 +31,8 @@ class _LiveTestScreenState extends State<LiveTestScreen> {
     // المرحلة الثانية الأقوى على بيانات التجريبية الحية.
     await LiveTestEngine().runLiveStage(
       confirmedExternalBackup: _confirmedExternal,
+      authorizeSecrets: () => SecurityService.instance
+          .authenticateBiometric('افتح أسرار النسخة ببصمتك لإتمام الاختبار الحي'),
       onResult: (r) {
         if (mounted) setState(() => _results.add(r));
       },

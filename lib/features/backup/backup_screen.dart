@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/l10n/app_strings.dart';
 import '../../services/backup_service.dart';
+import '../../services/security_service.dart';
 import '../../widgets/ui_kit.dart';
 import '../home/notes_provider.dart';
 import '../sync/cloud_sync_screen.dart';
@@ -58,7 +59,6 @@ class _BackupScreenState extends State<BackupScreen> {
   // حالة النسخ الاحتياطي التلقائي.
   bool _autoEnabled = false;
   int _autoInterval = 1; // 1 = يومي، 7 = أسبوعي
-  bool _autoHasPassword = false;
   int _autoCount = 0;
 
   @override
@@ -71,13 +71,11 @@ class _BackupScreenState extends State<BackupScreen> {
     final bs = BackupService.instance;
     final enabled = await bs.autoBackupEnabled();
     final interval = await bs.autoBackupIntervalDays();
-    final hasPwd = await bs.hasAutoBackupPassword();
     final count = (await bs.listAutoBackups()).length;
     if (!mounted) return;
     setState(() {
       _autoEnabled = enabled;
       _autoInterval = interval;
-      _autoHasPassword = hasPwd;
       _autoCount = count;
     });
   }
@@ -116,6 +114,12 @@ class _BackupScreenState extends State<BackupScreen> {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(msg)));
   }
+
+  /// إذن البصمة/رمز الجهاز لفتح طبقة الأسرار في النسخة ذات الطبقتين.
+  /// النسخة العامة تُستعاد بلا كلمة مرور وبلا بصمة؛ الأسرار فقط هنا.
+  Future<bool> _authorizeSecrets() =>
+      SecurityService.instance.authenticateBiometric(
+          'افتح كلمات المرور والملاحظات الخاصة في النسخة ببصمتك');
 
   /// بطاقة تعرض تاريخ ووقت آخر العمليات (محلي/مشاركة/Drive/استعادة).
   /// لافتة «حالة الحماية»: تحسب أحدث نسخة (محلي/سحابي/تلقائي) وتُظهر مؤشّرًا
@@ -362,14 +366,6 @@ class _BackupScreenState extends State<BackupScreen> {
                 subtitle: Text('${S.of(context).t('bk_saved_count')}: $_autoCount'),
                 onTap: _busy ? null : _restoreFromAuto,
               ),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.password),
-                title: Text(_autoHasPassword
-                    ? S.of(context).t('bk_change_pwd')
-                    : S.of(context).t('bk_set_pwd')),
-                onTap: _busy ? null : _changeAutoPassword,
-              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                 child: Text(
@@ -477,32 +473,44 @@ class _BackupScreenState extends State<BackupScreen> {
     final isPreRestore = manifest?.kind == 'pre-restore' ||
         file.path.contains('pre_restore') ||
         file.path.contains('قبل_الاستعادة');
-    // كلمة المرور: الداخلية معروفة للتلقائية وقبل-الاستعادة، وغيرها تُطلب.
     final bytes = await file.readAsBytes();
     if (!mounted) return;
+    final info = await bs.inspectBackup(bytes);
     final ok = await _confirmCompare(
-      backup: manifest,
-      backupAttachments: manifest?.attachments ?? 0,
-      backupDate: manifest?.createdAt ?? file.statSync().modified,
+      backup: manifest ?? info.manifest,
+      backupAttachments: manifest?.attachments ?? info.attachments,
+      backupDate: manifest?.createdAt ??
+          info.manifest?.createdAt ??
+          file.statSync().modified,
     );
     if (!ok || !mounted) return;
-    setState(() => _busy = true);
     BackupResult r;
-    if (isPreRestore && file.path.contains('pre_restore')) {
+    if (info.twoLayer) {
+      // بلا كلمة مرور؛ البصمة لطبقة الأسرار فقط.
+      final authorized =
+          info.hasSecrets ? await _authorizeSecrets() : false;
+      if (!mounted) return;
+      setState(() => _busy = true);
+      r = await bs.restoreBackupBytes(bytes,
+          secretsAuthorized: authorized);
+    } else if (isPreRestore && file.path.contains('pre_restore')) {
+      setState(() => _busy = true);
       r = await bs.undoLastRestore();
     } else if (manifest?.kind == 'auto' ||
         manifest?.kind == 'silent' ||
         isPreRestore) {
-      // التلقائية وقبل-الاستعادة المؤرخة: كلماتهما داخلية.
+      // نسخة قديمة تلقائية/قبل-الاستعادة: كلمتها داخلية.
+      setState(() => _busy = true);
       r = isPreRestore
-          ? await bs.restoreBackupBytes(bytes, await _dbKey())
+          ? await bs.restoreBackupBytes(bytes,
+              legacyPassword: await _dbKey())
           : await bs.restoreAutoBackup(file);
     } else {
-      setState(() => _busy = false);
-      final pwd = await _askPassword('استعادة النسخة');
+      // نسخة قديمة يدوية: تُقرأ بكلمة مرورها.
+      final pwd = await _askPassword('استعادة نسخة قديمة بكلمة مرورها');
       if (pwd == null || pwd.isEmpty) return;
       setState(() => _busy = true);
-      r = await bs.restoreBackupBytes(bytes, pwd);
+      r = await bs.restoreBackupBytes(bytes, legacyPassword: pwd);
     }
     if (!mounted) return;
     setState(() => _busy = false);
@@ -544,11 +552,10 @@ class _BackupScreenState extends State<BackupScreen> {
       ),
     );
     if (name == null || !mounted) return;
-    final pwd = await _askPassword(s.t('export_backup'));
-    if (pwd == null || pwd.isEmpty) return;
+    // بلا كلمة مرور نهائيًا: العامة مفتوحة والأسرار مشفّرة بمفتاح الجهاز.
     setState(() => _busy = true);
     final result =
-        await BackupService.instance.exportBackup(pwd, fileName: name);
+        await BackupService.instance.exportBackup(fileName: name);
     setState(() => _busy = false);
     _toast(result.message);
   }
@@ -562,8 +569,11 @@ class _BackupScreenState extends State<BackupScreen> {
       action: SnackBarAction(
         label: s.t('undo_restore'),
         onPressed: () async {
+          final authorized = await _authorizeSecrets();
+          if (!mounted) return;
           setState(() => _busy = true);
-          final r = await BackupService.instance.undoLastRestore();
+          final r = await BackupService.instance
+              .undoLastRestore(secretsAuthorized: authorized);
           if (!mounted) return;
           setState(() => _busy = false);
           _toast(r.message);
@@ -592,10 +602,15 @@ class _BackupScreenState extends State<BackupScreen> {
     if (path == null) return;
     final bytes = await File(path).readAsBytes();
     if (!mounted) return;
-    final pwd = await _askPassword(S.of(context).t('bk_verify'));
-    if (pwd == null || pwd.isEmpty) return;
+    var info = await bs.inspectBackup(bytes);
+    if (info.needsLegacyPassword) {
+      // نسخة قديمة فقط تُفحص بكلمة مرورها.
+      final pwd = await _askPassword('فحص نسخة قديمة بكلمة مرورها');
+      if (pwd == null || pwd.isEmpty) return;
+      info = await bs.inspectBackup(bytes, legacyPassword: pwd);
+    }
+    if (!mounted) return;
     setState(() => _busy = true);
-    final info = await bs.inspectBackup(bytes, pwd);
     final current = await bs.currentManifest();
     if (!mounted) return;
     setState(() => _busy = false);
@@ -607,11 +622,12 @@ class _BackupScreenState extends State<BackupScreen> {
         title: const Text('تقرير فحص النسخة (دون استعادة)'),
         content: SingleChildScrollView(
           child: Text(
+            'الصيغة: ${info.twoLayer ? 'ذات طبقتين بلا كلمة مرور (الأسرار مشفّرة بمفتاح الجهاز وتُفتح بالبصمة)' : 'قديمة مشفّرة بكلمة مرور'}\n'
             'فك التشفير: ${info.decryptOk ? 'سليم ✓' : 'فشل ✗ (كلمة مرور خاطئة أو ملف تالف)'}\n'
             'الوسم الداخلي: ${m == null ? 'لا يوجد (نسخة قديمة)' : '${m.kindLabel} — ${DateFormat('yyyy/MM/dd HH:mm').format(m.createdAt)}'}\n'
             'قاعدة البيانات: ${yn(info.hasDb)}\n'
-            'مفتاح القاعدة: ${yn(info.hasDbKey)}\n'
-            'مفتاح خزنة كلمات المرور: ${yn(info.hasVaultKey)}\n'
+            'مفتاح القاعدة داخل الملف: ${info.twoLayer ? 'لا يوجد بالتصميم ✓' : yn(info.hasDbKey)}\n'
+            'طبقة الأسرار (كلمات المرور والخاصة): ${yn(info.hasSecrets)}\n'
             'الإعدادات: ${yn(info.hasSettings)}\n'
             'المرفقات داخل النسخة: ${info.attachments}\n\n'
             'المقارنة بالحالية:\n'
@@ -640,22 +656,21 @@ class _BackupScreenState extends State<BackupScreen> {
     final path = picked?.files.single.path;
     if (path == null) return;
     final bytes = await File(path).readAsBytes();
-    // الوسم الداخلي يُقرأ قبل كلمة المرور إن وُجد.
-    final headerManifest = bs.readManifest(bytes);
-
     if (!mounted) return;
-    final pwd = await _askPassword(S.of(context).t('import_backup'));
-    if (pwd == null || pwd.isEmpty) return;
-
-    setState(() => _busy = true);
-    final info = await bs.inspectBackup(bytes, pwd);
+    var info = await bs.inspectBackup(bytes);
+    String? legacyPwd;
+    if (info.needsLegacyPassword) {
+      // نسخة قديمة فقط تُستعاد بكلمة مرورها.
+      legacyPwd = await _askPassword('استعادة نسخة قديمة بكلمة مرورها');
+      if (legacyPwd == null || legacyPwd.isEmpty) return;
+      info = await bs.inspectBackup(bytes, legacyPassword: legacyPwd);
+    }
     if (!mounted) return;
-    setState(() => _busy = false);
     if (!info.ok) {
-      _toast('كلمة المرور خاطئة أو الملف تالف');
+      _toast('الملف تالف أو كلمة المرور خاطئة');
       return;
     }
-    final manifest = info.manifest ?? headerManifest;
+    final manifest = info.manifest;
     final ok = await _confirmCompare(
       backup: manifest,
       backupAttachments: info.attachments,
@@ -663,8 +678,13 @@ class _BackupScreenState extends State<BackupScreen> {
     );
     if (!ok || !mounted) return;
 
+    // العامة بلا كلمة مرور؛ البصمة لطبقة الأسرار فقط.
+    final authorized =
+        info.hasSecrets && info.twoLayer ? await _authorizeSecrets() : false;
+    if (!mounted) return;
     setState(() => _busy = true);
-    final result = await bs.restoreBackupBytes(bytes, pwd);
+    final result = await bs.restoreBackupBytes(bytes,
+        legacyPassword: legacyPwd, secretsAuthorized: authorized);
     if (!mounted) return;
     setState(() => _busy = false);
     _toast(result.message);
@@ -675,10 +695,9 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   Future<void> _shareToCloud() async {
-    final pwd = await _askPassword(S.of(context).t('bk_share_cloud'));
-    if (pwd == null || pwd.isEmpty) return;
+    // بلا كلمة مرور نهائيًا.
     setState(() => _busy = true);
-    final result = await BackupService.instance.shareBackupToCloud(pwd);
+    final result = await BackupService.instance.shareBackupToCloud();
     setState(() => _busy = false);
     _toast(result.message);
   }
@@ -694,17 +713,11 @@ class _BackupScreenState extends State<BackupScreen> {
       return;
     }
 
-    // التفعيل يتطلّب كلمة مرور تُحفظ بأمان لتشفير النسخ دون تدخّل.
-    if (!await bs.hasAutoBackupPassword()) {
-      final pwd = await _askPassword(S.of(context).t('bk_auto_pwd'));
-      if (pwd == null || pwd.isEmpty) return;
-      await bs.setAutoBackupPassword(pwd);
-    }
+    // النسخ بلا كلمة مرور نهائيًا؛ التفعيل مباشر.
     await bs.setAutoBackupEnabled(true);
     if (!mounted) return;
     setState(() {
       _autoEnabled = true;
-      _autoHasPassword = true;
     });
 
     // تشغيل أول نسخة فورًا حتى لا ينتظر المستخدم حلول الموعد.
@@ -726,14 +739,6 @@ class _BackupScreenState extends State<BackupScreen> {
     setState(() => _busy = false);
     await _loadAuto();
     _toast(r.message);
-  }
-
-  Future<void> _changeAutoPassword() async {
-    final pwd = await _askPassword(S.of(context).t('bk_auto_pwd'));
-    if (pwd == null || pwd.isEmpty) return;
-    await BackupService.instance.setAutoBackupPassword(pwd);
-    setState(() => _autoHasPassword = true);
-    _toast(S.of(context).t('bk_pwd_updated'));
   }
 
   Future<void> _restoreFromAuto() async {

@@ -134,7 +134,12 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (ok != true || !mounted) return;
-    final r = await BackupService.instance.restoreAutoBackup(file);
+    // العامة بلا كلمة مرور؛ البصمة لطبقة الأسرار فقط.
+    final authorized = await SecurityService.instance
+        .authenticateBiometric('افتح كلمات المرور والخاصة في النسخة ببصمتك');
+    if (!mounted) return;
+    final r = await BackupService.instance
+        .restoreAutoBackup(file, secretsAuthorized: authorized);
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(r.message)));

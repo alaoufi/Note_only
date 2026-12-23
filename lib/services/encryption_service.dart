@@ -220,4 +220,43 @@ class EncryptionService {
       return '';
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // تشفير بايتات بمفتاح خام (32 بايت) مع مصادقة HMAC — لطبقة أسرار النسخة
+  // ذات الطبقتين. التنسيق: iv(16) | mac(32) | ciphertext.
+  // مفتاح المصادقة مشتق من مفتاح التشفير بوسم مختلف (مفتاحان مستقلان).
+  // ---------------------------------------------------------------------------
+
+  List<int> _rawMacKey(Uint8List key) =>
+      sha256.convert([...key, ...utf8.encode('mdk-secrets-mac')]).bytes;
+
+  Uint8List encryptBytesWithKey(Uint8List data, Uint8List key) {
+    final iv = enc.IV.fromSecureRandom(16);
+    final encrypter =
+        enc.Encrypter(enc.AES(enc.Key(key), mode: enc.AESMode.cbc));
+    final cipher = encrypter.encryptBytes(data, iv: iv).bytes;
+    final mac =
+        Hmac(sha256, _rawMacKey(key)).convert([...iv.bytes, ...cipher]).bytes;
+    return Uint8List.fromList([...iv.bytes, ...mac, ...cipher]);
+  }
+
+  /// يرمي [FormatException] عند مفتاح خاطئ أو تلف/تلاعب.
+  Uint8List decryptBytesWithKey(Uint8List packed, Uint8List key) {
+    if (packed.length < 48) {
+      throw const FormatException('بيانات مشفّرة ناقصة');
+    }
+    final ivBytes = packed.sublist(0, 16);
+    final mac = packed.sublist(16, 48);
+    final cipher = packed.sublist(48);
+    final expected =
+        Hmac(sha256, _rawMacKey(key)).convert([...ivBytes, ...cipher]).bytes;
+    if (!_ctEquals(mac, expected)) {
+      throw const FormatException('مفتاح خاطئ أو بيانات تالفة');
+    }
+    final encrypter =
+        enc.Encrypter(enc.AES(enc.Key(key), mode: enc.AESMode.cbc));
+    return Uint8List.fromList(encrypter
+        .decryptBytes(enc.Encrypted(Uint8List.fromList(cipher)),
+            iv: enc.IV(Uint8List.fromList(ivBytes))));
+  }
 }

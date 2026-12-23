@@ -26,6 +26,7 @@ import 'backup_settings.dart';
 import 'data_health.dart';
 import 'encryption_service.dart';
 import 'file_service.dart';
+import 'two_layer_backup.dart';
 import 'vault_service.dart';
 
 export 'backup_manifest.dart' show BackupManifest;
@@ -164,6 +165,31 @@ class BackupService {
     return v != null && v.isNotEmpty;
   }
 
+  // ---- مفتاح أسرار النسخة ذات الطبقتين (مفتاح جهاز لا يُحفظ مع الملف) ----
+  static const _kSecretsKey = 'backup_secrets_key_v2';
+
+  /// مفتاح طبقة الأسرار: عشوائي 32 بايت في تخزين الجهاز الآمن، يُنشأ عند
+  /// أول نسخة. لا يُكتب في ملف النسخة أبدًا، ولا تُفتح الأسرار إلا بعد
+  /// بصمة المستخدم/رمز جهازه على هذا الجهاز.
+  Future<Uint8List> _secretsKey() async {
+    final existing = await _secure.read(key: _kSecretsKey);
+    if (existing != null && existing.isNotEmpty) {
+      final bytes = base64Decode(existing);
+      if (bytes.length == 32) return Uint8List.fromList(bytes);
+    }
+    final rnd = Random.secure();
+    final fresh = Uint8List.fromList(
+        List.generate(32, (_) => rnd.nextInt(256)));
+    await _secure.write(key: _kSecretsKey, value: base64Encode(fresh));
+    return fresh;
+  }
+
+  /// هل يوجد مفتاح أسرار على هذا الجهاز؟ (لا ينشئ واحدًا جديدًا)
+  Future<bool> hasSecretsKey() async {
+    final v = await _secure.read(key: _kSecretsKey);
+    return v != null && v.isNotEmpty;
+  }
+
   /// المجلّد المخصّص الذي اختاره المستخدم لحفظ النسخ (أو null = الافتراضي الداخلي).
   Future<String?> autoBackupCustomDir() async {
     final prefs = await SharedPreferences.getInstance();
@@ -228,13 +254,7 @@ class BackupService {
   /// نسخة فورًا. لا يحتاج المستخدم لإدخال أي شيء.
   Future<void> enableDailyAutoBackup() async {
     await setAutoBackupIntervalDays(1);
-    if (!await hasAutoBackupPassword()) {
-      final rnd = Random.secure();
-      final pwd = List.generate(
-              24, (_) => rnd.nextInt(36).toRadixString(36))
-          .join();
-      await setAutoBackupPassword(pwd);
-    }
+    // النسخ بلا كلمة مرور نهائيًا (طبقتان)؛ لا حاجة لأي كلمة سر.
     await setAutoBackupEnabled(true);
     await runAutoBackup(); // نسخة فورية أولى.
   }
@@ -275,13 +295,9 @@ class BackupService {
             false, 'تُخطّي النسخ التلقائي: لا ملاحظات لحفظها');
       }
 
-      final pwd = await _secure.read(key: _kAutoPwd);
-      if (pwd == null || pwd.isEmpty) {
-        return const BackupResult(false, 'لم تُضبط كلمة مرور النسخ التلقائي');
-      }
-      final encrypted = await _buildEncrypted(pwd, kind: 'auto');
+      final encrypted = await _buildTwoLayer(kind: 'auto');
       // تحقّق من سلامة النسخة قبل كتابتها (حتى لا تُستبدل نسخة سليمة بأخرى تالفة).
-      if (!await _verifyEncrypted(encrypted, pwd)) {
+      if (!await _verifyBackupBytes(encrypted)) {
         return const BackupResult(false, 'فشل التحقّق من سلامة النسخة التلقائية');
       }
       final dir = await autoBackupDir();
@@ -298,7 +314,6 @@ class BackupService {
   /// يُستدعى عند إقلاع التطبيق: ينفّذ نسخة تلقائية إن حان موعدها فقط.
   Future<void> maybeRunAutoBackup() async {
     if (!await autoBackupEnabled()) return;
-    if (!await hasAutoBackupPassword()) return;
     final last = await lastAutoBackup();
     if (last != null) {
       final intervalDays = await autoBackupIntervalDays();
@@ -334,18 +349,8 @@ class BackupService {
       if (((rows.first['c'] as int?) ?? 0) == 0) {
         return const BackupResult(false, 'لا ملاحظات — تُخطّي الصامتة');
       }
-      if (!await hasAutoBackupPassword()) {
-        final rnd = Random.secure();
-        await setAutoBackupPassword(
-            List.generate(24, (_) => rnd.nextInt(36).toRadixString(36))
-                .join());
-      }
-      final pwd = await _secure.read(key: _kAutoPwd);
-      if (pwd == null || pwd.isEmpty) {
-        return const BackupResult(false, 'لا كلمة مرور للنسخ التلقائي');
-      }
-      final encrypted = await _buildEncrypted(pwd, kind: 'silent');
-      if (!await _verifyEncrypted(encrypted, pwd)) {
+      final encrypted = await _buildTwoLayer(kind: 'silent');
+      if (!await _verifyBackupBytes(encrypted)) {
         return const BackupResult(false, 'فشل التحقق من النسخة الصامتة');
       }
       final dir = await autoBackupDir();
@@ -375,16 +380,24 @@ class BackupService {
     }
   }
 
-  /// استعادة من نسخة تلقائية محدّدة (مسار داخلي) بكلمة مرور النسخ التلقائي.
-  Future<BackupResult> restoreAutoBackup(File file) async {
+  /// استعادة من نسخة تلقائية/صامتة محدّدة. الجديدة ذات طبقتين بلا كلمة
+  /// مرور (الأسرار بعد بصمة: [secretsAuthorized])، والقديمة بكلمة
+  /// مرور النسخ التلقائي الداخلية.
+  Future<BackupResult> restoreAutoBackup(File file,
+      {bool secretsAuthorized = false}) async {
     try {
+      final bytes = await file.readAsBytes();
+      await _safetySnapshotBeforeRestore();
+      if (parseTwoLayerZip(stripManifestHeader(bytes)) != null) {
+        return _restoreTwoLayer(bytes,
+            secretsAuthorized: secretsAuthorized);
+      }
       final pwd = await _secure.read(key: _kAutoPwd);
       if (pwd == null || pwd.isEmpty) {
-        return const BackupResult(false, 'لا توجد كلمة مرور للنسخ التلقائي');
+        return const BackupResult(
+            false, 'نسخة قديمة ولا توجد كلمة مرورها الداخلية');
       }
-      final encrypted = await file.readAsBytes();
-      await _safetySnapshotBeforeRestore();
-      return _restoreFromBytes(encrypted, pwd);
+      return _restoreFromBytes(bytes, pwd);
     } catch (e) {
       return BackupResult(false, 'فشل الاستعادة: $e');
     }
@@ -397,8 +410,7 @@ class BackupService {
   /// كي يستطيع المستخدم **التراجع** لو استعاد نسخةً خاطئة. لا يُعطّل الاستعادة.
   Future<void> _safetySnapshotBeforeRestore() async {
     try {
-      final pwd = await DbKeyManager.instance.getOrCreateKey();
-      final encrypted = await _buildEncrypted(pwd, kind: 'pre-restore');
+      final encrypted = await _buildTwoLayer(kind: 'pre-restore');
       final dir = await autoBackupDir();
       // نسخة باسم يوضح الوقت وأنها قبل الاستعادة (تظهر في قائمة النسخ).
       final stamp = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
@@ -426,16 +438,22 @@ class BackupService {
   }
 
   /// يتراجع عن آخر استعادة بإرجاع لقطة ما-قبل-الاستعادة (لا يأخذ لقطة جديدة).
-  Future<BackupResult> undoLastRestore() async {
+  Future<BackupResult> undoLastRestore(
+      {bool secretsAuthorized = false}) async {
     try {
       final dir = await autoBackupDir();
       final file = File(p.join(dir.path, '$_safetyName.$_ext'));
       if (!await file.exists()) {
         return const BackupResult(false, 'لا توجد لقطة قبل الاستعادة');
       }
+      final bytes = await file.readAsBytes();
+      if (parseTwoLayerZip(stripManifestHeader(bytes)) != null) {
+        return _restoreTwoLayer(bytes,
+            secretsAuthorized: secretsAuthorized);
+      }
+      // لقطة قديمة مشفّرة بمفتاح قاعدة الجهاز.
       final pwd = await DbKeyManager.instance.getOrCreateKey();
-      final encrypted = await file.readAsBytes();
-      return _restoreFromBytes(encrypted, pwd);
+      return _restoreFromBytes(bytes, pwd);
     } catch (e) {
       return BackupResult(false, 'تعذّر التراجع: $e');
     }
@@ -588,12 +606,49 @@ class BackupService {
         bool hasVaultKey,
         bool hasSettings,
         BackupManifest? manifest,
-        int attachments
-      })> inspectBackup(Uint8List bytes, String password) async {
+        int attachments,
+        bool twoLayer,
+        bool hasSecrets,
+        bool needsLegacyPassword
+      })> inspectBackup(Uint8List bytes, {String? legacyPassword}) async {
     BackupManifest? header = readManifestHeader(bytes);
+    final stripped = stripManifestHeader(bytes);
+    // نسخة جديدة ذات طبقتين: العامة تُفحص بلا كلمة مرور ولا بصمة.
+    final two = parseTwoLayerZip(stripped);
+    if (two != null) {
+      return (
+        ok: two.tables.containsKey('notes'),
+        decryptOk: true,
+        hasDb: two.tables.containsKey('notes'),
+        hasDbKey: false, // بالتصميم: لا مفاتيح داخل الملف
+        hasVaultKey: two.hasSecrets, // مفتاح الخزنة داخل طبقة الأسرار المشفرة
+        hasSettings: two.settings != null,
+        manifest: two.manifest ?? header,
+        attachments: two.publicAttachments.length,
+        twoLayer: true,
+        hasSecrets: two.hasSecrets,
+        needsLegacyPassword: false
+      );
+    }
+    // نسخة قديمة مشفّرة بكلمة مرور: تبقى قابلة للقراءة بكلمة مرورها.
+    if (legacyPassword == null || legacyPassword.isEmpty) {
+      return (
+        ok: false,
+        decryptOk: false,
+        hasDb: false,
+        hasDbKey: false,
+        hasVaultKey: false,
+        hasSettings: false,
+        manifest: header,
+        attachments: 0,
+        twoLayer: false,
+        hasSecrets: false,
+        needsLegacyPassword: true
+      );
+    }
     try {
       final zipped = await EncryptionService.instance
-          .decryptBytesAsync(stripManifestHeader(bytes), password);
+          .decryptBytesAsync(stripped, legacyPassword);
       final archive = ZipDecoder().decodeBytes(zipped);
       var hasDb = false, hasDbKey = false, hasVaultKey = false;
       var hasSettings = false;
@@ -625,7 +680,10 @@ class BackupService {
         hasVaultKey: hasVaultKey,
         hasSettings: hasSettings,
         manifest: m,
-        attachments: atts
+        attachments: atts,
+        twoLayer: false,
+        hasSecrets: hasVaultKey,
+        needsLegacyPassword: false
       );
     } catch (_) {
       return (
@@ -636,27 +694,36 @@ class BackupService {
         hasVaultKey: false,
         hasSettings: false,
         manifest: header,
-        attachments: 0
+        attachments: 0,
+        twoLayer: false,
+        hasSecrets: false,
+        needsLegacyPassword: false
       );
     }
   }
 
   /// استعادة من بايتات نسخة بعد موافقة المستخدم على المقارنة:
   /// يأخذ أولًا نسخة «قبل الاستعادة» مؤرخة من الحالية، ثم يستعيد.
-  Future<BackupResult> restoreBackupBytes(
-      Uint8List bytes, String password) async {
+  Future<BackupResult> restoreBackupBytes(Uint8List bytes,
+      {String? legacyPassword, bool secretsAuthorized = false}) async {
     await _safetySnapshotBeforeRestore();
-    return _restoreFromBytes(bytes, password);
+    if (parseTwoLayerZip(stripManifestHeader(bytes)) != null) {
+      return _restoreTwoLayer(bytes, secretsAuthorized: secretsAuthorized);
+    }
+    if (legacyPassword == null || legacyPassword.isEmpty) {
+      return const BackupResult(
+          false, 'هذه نسخة قديمة تحتاج كلمة مرورها للاستعادة');
+    }
+    return _restoreFromBytes(bytes, legacyPassword);
   }
 
-  /// إنشاء نسخة احتياطية مشفّرة وحفظها عبر منتقي الملفات.
-  Future<BackupResult> exportBackup(String password,
-      {String? fileName}) async {
+  /// إنشاء نسخة احتياطية ذات طبقتين بلا كلمة مرور وحفظها عبر منتقي الملفات.
+  Future<BackupResult> exportBackup({String? fileName}) async {
     try {
-      final encrypted = await _buildEncrypted(password, kind: 'manual');
+      final encrypted = await _buildTwoLayer(kind: 'manual');
 
-      // تحقّق فوريّ من سلامة النسخة (فكّ تشفير اختباريّ) قبل إعلان النجاح.
-      if (!await _verifyEncrypted(encrypted, password)) {
+      // تحقّق فوريّ من سلامة النسخة قبل إعلان النجاح.
+      if (!await _verifyBackupBytes(encrypted)) {
         return const BackupResult(false, 'فشل التحقّق من سلامة النسخة');
       }
 
@@ -826,10 +893,10 @@ class BackupService {
 
   /// إنشاء نسخة مشفّرة ومشاركتها مباشرة إلى أي تطبيق سحابي
   /// (Google Drive / سحابة هواوي / Telegram / البريد...) بضغطة واحدة.
-  Future<BackupResult> shareBackupToCloud(String password) async {
+  Future<BackupResult> shareBackupToCloud() async {
     try {
-      final encrypted = await _buildEncrypted(password, kind: 'share');
-      if (!await _verifyEncrypted(encrypted, password)) {
+      final encrypted = await _buildTwoLayer(kind: 'share');
+      if (!await _verifyBackupBytes(encrypted)) {
         return const BackupResult(false, 'فشل التحقّق من سلامة النسخة');
       }
       final stamp = DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now());
@@ -840,7 +907,7 @@ class BackupService {
 
       await SharePlus.instance.share(ShareParams(
         files: [XFile(tmpPath, mimeType: 'application/octet-stream')],
-        text: 'نسخة ملاحظات الاحتياطية المشفّرة',
+        text: 'نسخة ملاحظات الاحتياطية (بلا كلمة مرور، والأسرار مشفّرة بمفتاح الجهاز)',
         subject: fileName,
       ));
       await _stamp(_kLastShare);
@@ -850,66 +917,222 @@ class BackupService {
     }
   }
 
-  /// يبني أرشيف (قاعدة بيانات + مرفقات) مشفّرًا بكلمة المرور.
-  Future<Uint8List> _buildEncrypted(String password,
-      {String kind = 'manual'}) async {
-    final archive = Archive();
-    final dbPath = await AppDatabase.instance.path;
-    final dbFile = File(dbPath);
-    if (await dbFile.exists()) {
-      final bytes = await dbFile.readAsBytes();
-      archive.addFile(ArchiveFile('database.db', bytes.length, bytes));
-    }
-    final key = await DbKeyManager.instance.getOrCreateKey();
-    final keyBytes = utf8.encode(key);
-    archive.addFile(ArchiveFile('dbkey.txt', keyBytes.length, keyBytes));
-    // مفتاح خزنة كلمات المرور داخل الأرشيف المشفّر بكلمة مرور النسخة،
-    // وإلا رجعت كلمات المرور فارغة بعد الاستعادة على تثبيت آخر.
-    final vaultKey = utf8.encode(await VaultService.instance.exportKeyBase64());
-    archive.addFile(ArchiveFile('vaultkey.txt', vaultKey.length, vaultKey));
-    final attDir = await FileService.instance.attachmentsDir();
-    if (await attDir.exists()) {
-      for (final entity in attDir.listSync()) {
-        if (entity is File) {
-          final bytes = await entity.readAsBytes();
-          archive.addFile(ArchiveFile(
-              'attachments/${p.basename(entity.path)}', bytes.length, bytes));
-        }
-      }
-    }
-    // الإعدادات وبيانات آمنة لازمة للاستعادة داخل الأرشيف المشفّر:
-    // تفضيلات SharedPreferences (عدا مفاتيح هذا الجهاز) + كلمة مرور
-    // النسخ التلقائي (لاستعادة النسخ الصامتة/التلقائية على تثبيت آخر؛
-    // الأرشيف أصلًا يحوي مفتاحي القاعدة والخزنة ومشفّر بكلمة النسخة).
-    // لا تُضمّن أسرار المزامنة/الذكاء (ليست لازمة لاستعادة البيانات).
+  /// إعدادات النسخة: تفضيلات SharedPreferences (عدا مفاتيح هذا الجهاز).
+  /// بلا أي كلمة مرور أو مفاتيح داخل الملف.
+  Future<Map<String, dynamic>> _settingsForBackup() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final settings = <String, dynamic>{
+      return <String, dynamic>{
         'prefs': {
           for (final k in prefs.getKeys())
             if (isPrefKeyBackedUp(k) &&
                 encodePrefValue(prefs.get(k)) != null)
               k: encodePrefValue(prefs.get(k)),
         },
-        'autoBackupPassword': await _secure.read(key: _kAutoPwd),
       };
-      final sBytes = utf8.encode(jsonEncode(settings));
-      archive.addFile(ArchiveFile('settings.json', sBytes.length, sBytes));
-    } catch (_) {/* الإعدادات لا تُعطّل النسخة */}
-    // الوسم الداخلي: داخل الأرشيف المشفّر وترويسة الملف معًا.
+    } catch (_) {
+      return <String, dynamic>{'prefs': <String, dynamic>{}};
+    }
+  }
+
+  /// يبني نسخة ذات طبقتين بلا كلمة مرور: العامة شاملة الملاحظات
+  /// والإعدادات والمرفقات العامة مفتوحة، وكلمات المرور والخاصة
+  /// ومرفقاتها ومفتاح الخزنة مشفّرة بمفتاح جهاز لا يُحفظ مع الملف.
+  Future<Uint8List> _buildTwoLayer({String kind = 'manual'}) async {
+    final db = await AppDatabase.instance.database;
+    final tableRows = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'");
+    final tables = <String, List<Map<String, Object?>>>{};
+    for (final t in tableRows) {
+      final name = t['name'] as String;
+      tables[name] = await db.query(name);
+    }
+    final attachments = <String, List<int>>{};
+    final attDir = await FileService.instance.attachmentsDir();
+    if (await attDir.exists()) {
+      for (final entity in attDir.listSync()) {
+        if (entity is File) {
+          attachments[p.basename(entity.path)] =
+              await entity.readAsBytes();
+        }
+      }
+    }
     final manifest = await currentManifest(kind: kind);
-    final mBytes = utf8.encode(jsonEncode(manifest.toJson()));
-    archive.addFile(ArchiveFile('manifest.json', mBytes.length, mBytes));
-    final zipped = ZipEncoder().encode(archive);
-    if (zipped == null) throw Exception('تعذّر إنشاء الأرشيف');
-    final encrypted = await EncryptionService.instance
-        .encryptBytesAsync(Uint8List.fromList(zipped), password);
-    return wrapWithManifest(encrypted, manifest);
+    final zip = buildTwoLayerZip(
+      tables: tables,
+      attachments: attachments,
+      settings: await _settingsForBackup(),
+      manifest: manifest,
+      vaultKeyBase64: await VaultService.instance.exportKeyBase64(),
+      secretsKey: await _secretsKey(),
+    );
+    return wrapWithManifest(zip, manifest);
+  }
+
+  /// تحقق سلامة نسخة جديدة: الطبقة العامة مقروءة وفيها جدول الملاحظات،
+  /// وطبقة الأسرار تُفك بمفتاح هذا الجهاز.
+  Future<bool> _verifyBackupBytes(Uint8List bytes) async {
+    try {
+      final two = parseTwoLayerZip(stripManifestHeader(bytes));
+      if (two == null || !two.tables.containsKey('notes')) return false;
+      if (two.hasSecrets) {
+        two.decryptSecrets(await _secretsKey());
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// استعادة نسخة ذات طبقتين: العامة بلا كلمة مرور ولا بصمة، والأسرار
+  /// فقط إن أذنت البصمة ([secretsAuthorized]) ووُجد مفتاح الجهاز.
+  /// دون إذن/مفتاح تُستعاد العامة وتبقى الأسرار مقفلة بمحتوى مفرّغ
+  /// (الأعداد محفوظة، ونسخة «قبل الاستعادة» تحفظ الحالة السابقة).
+  Future<BackupResult> _restoreTwoLayer(Uint8List bytes,
+      {required bool secretsAuthorized}) async {
+    final two = parseTwoLayerZip(stripManifestHeader(bytes));
+    if (two == null) {
+      return const BackupResult(false, 'ملف النسخة تالف أو صيغته غير معروفة');
+    }
+    // فك الأسرار أولًا قبل لمس أي بيانات، حتى لا نصف-نستعيد عند فشلها.
+    ({
+      List<Map<String, Object?>> notes,
+      List<Map<String, Object?>> checklist,
+      List<Map<String, Object?>> reminders,
+      Map<String, List<int>> attachments,
+      String? vaultKey,
+    })? secrets;
+    var secretsLocked = false;
+    if (two.hasSecrets) {
+      if (secretsAuthorized && await hasSecretsKey()) {
+        try {
+          secrets = two.decryptSecrets(await _secretsKey());
+        } catch (_) {
+          secretsLocked = true;
+        }
+      } else {
+        secretsLocked = true;
+      }
+    }
+
+    final tables = {
+      for (final e in two.tables.entries)
+        e.key: [for (final r in e.value) Map<String, Object?>.from(r)],
+    };
+    if (secrets != null) {
+      void mergeFull(String table, List<Map<String, Object?>> full) {
+        final rows = tables[table];
+        if (rows == null) return;
+        final byId = {for (final r in full) r['id']: r};
+        for (var i = 0; i < rows.length; i++) {
+          final f = byId[rows[i]['id']];
+          if (f != null) rows[i] = Map<String, Object?>.from(f);
+        }
+      }
+
+      mergeFull('notes', secrets.notes);
+      mergeFull('checklist_items', secrets.checklist);
+      mergeFull('reminders', secrets.reminders);
+    }
+
+    final db = await AppDatabase.instance.database;
+    await db.rawQuery('PRAGMA foreign_keys=OFF');
+    try {
+      await db.transaction((txn) async {
+        for (final e in tables.entries) {
+          final cols = await txn.rawQuery('PRAGMA table_info("${e.key}")');
+          if (cols.isEmpty) continue; // جدول غير موجود في هذه النسخة
+          final allowed = {for (final c in cols) c['name'] as String};
+          await txn.delete(e.key);
+          final batch = txn.batch();
+          for (final row in e.value) {
+            batch.insert(e.key, {
+              for (final c in row.entries)
+                if (allowed.contains(c.key))
+                  c.key: decodeBackupValue(c.value),
+            });
+          }
+          await batch.commit(noResult: true);
+        }
+      });
+    } finally {
+      await db.rawQuery('PRAGMA foreign_keys=ON');
+    }
+
+    // المرفقات: العامة دائمًا، والسرية فقط بعد فك طبقة الأسرار.
+    final attDir = await FileService.instance.attachmentsDir();
+    if (await attDir.exists()) {
+      for (final e in attDir.listSync()) {
+        if (e is File) await e.delete();
+      }
+    } else {
+      await attDir.create(recursive: true);
+    }
+    for (final e in two.publicAttachments.entries) {
+      await File(p.join(attDir.path, p.basename(e.key)))
+          .writeAsBytes(e.value, flush: true);
+    }
+    if (secrets != null) {
+      for (final e in secrets.attachments.entries) {
+        await File(p.join(attDir.path, p.basename(e.key)))
+            .writeAsBytes(e.value, flush: true);
+      }
+      final vk = secrets.vaultKey;
+      if (vk != null && vk.isNotEmpty) {
+        await VaultService.instance.importKeyBase64(vk);
+      }
+    }
+    try {
+      await relinkAttachmentPaths(db, attDir.path);
+    } catch (_) {/* لا نُفشل الاستعادة بسبب إعادة الربط */}
+
+    if (two.settings != null) {
+      await _applyRestoredSettings(two.settings!);
+    }
+    await _stamp(_kLastRestore);
+    return BackupResult(
+        true,
+        secretsLocked
+            ? 'تمت استعادة النسخة بلا كلمة مرور، وبقيت كلمات المرور والخاصة مقفلة (تحتاج بصمتك على جهازها الأصلي)'
+            : 'تمت الاستعادة بنجاح بلا كلمة مرور (الإعدادات تكتمل عند إعادة فتح التطبيق)');
+  }
+
+  /// تطبيق إعدادات مستعادة (تفضيلات + كلمة مرور تلقائي قديمة إن وُجدت).
+  Future<void> _applyRestoredSettings(
+      Map<String, dynamic> restoredSettings) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawPrefs = restoredSettings['prefs'];
+      if (rawPrefs is Map) {
+        for (final e in rawPrefs.entries) {
+          final key = e.key.toString();
+          if (!isPrefKeyBackedUp(key)) continue;
+          final (value, ok) = decodePrefValue(e.value);
+          if (!ok) continue;
+          if (value is bool) {
+            await prefs.setBool(key, value);
+          } else if (value is int) {
+            await prefs.setInt(key, value);
+          } else if (value is double) {
+            await prefs.setDouble(key, value);
+          } else if (value is String) {
+            await prefs.setString(key, value);
+          } else if (value is List<String>) {
+            await prefs.setStringList(key, value);
+          }
+        }
+      }
+      final autoPwd = restoredSettings['autoBackupPassword'];
+      if (autoPwd is String && autoPwd.isNotEmpty) {
+        await setAutoBackupPassword(autoPwd);
+      }
+    } catch (_) {/* لا تُفشل الاستعادة بسبب الإعدادات */}
   }
 
   /// يتيح للمستخدم اختيار ملفّ نسخة والتأكّد من سلامته (فكّ تشفير اختباريّ) دون
   /// استعادته — للاطمئنان أنّ النسخة قابلة للاستعادة وقت الحاجة.
-  Future<BackupResult> verifyBackupFile(String password) async {
+  Future<BackupResult> verifyBackupFile({String? legacyPassword}) async {
     try {
       final picked = await FilePicker.platform.pickFiles(
         dialogTitle: 'اختر ملف النسخة للتحقّق',
@@ -918,10 +1141,14 @@ class BackupService {
       final path = picked?.files.single.path;
       if (path == null) return const BackupResult(false, 'لم يتم اختيار ملف');
       final bytes = await File(path).readAsBytes();
-      final ok = await _verifyEncrypted(bytes, password);
+      final info = await inspectBackup(bytes, legacyPassword: legacyPassword);
+      if (info.needsLegacyPassword) {
+        return const BackupResult(
+            false, 'هذه نسخة قديمة تحتاج كلمة مرورها للتحقق');
+      }
       return BackupResult(
-          ok,
-          ok
+          info.ok,
+          info.ok
               ? 'النسخة سليمة وقابلة للاستعادة ✓'
               : 'النسخة تالفة أو كلمة المرور خاطئة');
     } catch (e) {
@@ -930,7 +1157,8 @@ class BackupService {
   }
 
   /// استعادة نسخة احتياطية من ملف يختاره المستخدم.
-  Future<BackupResult> importBackup(String password) async {
+  Future<BackupResult> importBackup(
+      {String? legacyPassword, bool secretsAuthorized = false}) async {
     try {
       final picked = await FilePicker.platform.pickFiles(
         dialogTitle: 'اختر ملف النسخة الاحتياطية',
@@ -947,7 +1175,15 @@ class BackupService {
 
       final encrypted = await File(path).readAsBytes();
       await _safetySnapshotBeforeRestore();
-      return _restoreFromBytes(encrypted, password);
+      if (parseTwoLayerZip(stripManifestHeader(encrypted)) != null) {
+        return _restoreTwoLayer(encrypted,
+            secretsAuthorized: secretsAuthorized);
+      }
+      if (legacyPassword == null || legacyPassword.isEmpty) {
+        return const BackupResult(
+            false, 'هذه نسخة قديمة تحتاج كلمة مرورها للاستعادة');
+      }
+      return _restoreFromBytes(encrypted, legacyPassword);
     } catch (e) {
       return BackupResult(false, 'فشل الاستيراد: $e');
     }
@@ -999,26 +1235,6 @@ class BackupService {
       }
     }
     return changed;
-  }
-
-  /// يتحقّق أنّ بايتات نسخةٍ مشفّرة **قابلة للفكّ** وتحوي قاعدة بيانات صالحة —
-  /// دون أيّ تعديل على بيانات التطبيق. يُستخدم للتأكّد من سلامة النسخة فور
-  /// إنشائها، فلا تُكتشف نسخة تالفة وقت الحاجة الماسّة للاستعادة.
-  Future<bool> _verifyEncrypted(Uint8List encrypted, String password) async {
-    try {
-      final zipped = await EncryptionService.instance
-          .decryptBytesAsync(stripManifestHeader(encrypted), password);
-      final archive = ZipDecoder().decodeBytes(zipped);
-      for (final f in archive) {
-        if (f.isFile && f.name == 'database.db') {
-          // ترويسة SQLite ("SQLite format 3\0") = 16 بايت على الأقل.
-          return (f.content as List<int>).length > 16;
-        }
-      }
-      return false;
-    } catch (_) {
-      return false;
-    }
   }
 
   /// المنطق المشترك لاستعادة نسخة مشفّرة من بايتاتها (يستخدمه الاستيراد اليدوي
@@ -1097,35 +1313,8 @@ class BackupService {
     } catch (_) {/* لا نُفشل الاستعادة بسبب إعادة الربط */}
 
     // استعادة الإعدادات (إن وُجدت؛ النسخ القديمة بلا settings.json).
-    // بعضها يظهر فورًا وبعضها عند إعادة فتح التطبيق.
     if (restoredSettings != null) {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final rawPrefs = restoredSettings['prefs'];
-        if (rawPrefs is Map) {
-          for (final e in rawPrefs.entries) {
-            final key = e.key.toString();
-            if (!isPrefKeyBackedUp(key)) continue;
-            final (value, ok) = decodePrefValue(e.value);
-            if (!ok) continue;
-            if (value is bool) {
-              await prefs.setBool(key, value);
-            } else if (value is int) {
-              await prefs.setInt(key, value);
-            } else if (value is double) {
-              await prefs.setDouble(key, value);
-            } else if (value is String) {
-              await prefs.setString(key, value);
-            } else if (value is List<String>) {
-              await prefs.setStringList(key, value);
-            }
-          }
-        }
-        final autoPwd = restoredSettings['autoBackupPassword'];
-        if (autoPwd is String && autoPwd.isNotEmpty) {
-          await setAutoBackupPassword(autoPwd);
-        }
-      } catch (_) {/* لا تُفشل الاستعادة بسبب الإعدادات */}
+      await _applyRestoredSettings(restoredSettings);
     }
 
     await _stamp(_kLastRestore);

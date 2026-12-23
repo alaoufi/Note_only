@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
@@ -16,6 +15,7 @@ import '../../data/repositories/reminder_repository.dart';
 import '../../services/backup_service.dart';
 import '../../services/backup_manifest.dart';
 import '../../services/encryption_service.dart';
+import '../../services/two_layer_backup.dart';
 import '../insights/today_summary_logic.dart';
 import '../security/note_unlock.dart';
 
@@ -256,12 +256,11 @@ class LiveTestEngine {
         return 'البوابة مقفلة عند الإلغاء/الفشل وتفتح بالبصمة أو الرمز، التوليد يختفي مع الكتابة، التشفير يُفك بكلمته فقط';
       });
 
-      // 7) نسخ احتياطي شامل وتحقق واستعادة ومطابقة أعداد.
-      await scenario('نسخ شامل وتحقق واستعادة', () async {
-        final before = await q('SELECT COUNT(*) c FROM notes');
-        await database.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-        final dbBytes = await File(p.join(dir.path, 'live_test.db'))
-            .readAsBytes();
+      // 7) نسخة ذات طبقتين بلا كلمة مرور: عامة تُستعاد مباشرة،
+      // وأسرار مشفّرة بمفتاح جهاز لا يُحفظ مع الملف ولا تُفتح دونه.
+      await scenario('نسخة بلا كلمة مرور وتحقق واستعادة', () async {
+        final rows = await database.query('notes');
+        final before = rows.length;
         final manifest = BackupManifest(
           createdAt: DateTime.now(),
           notes: before,
@@ -270,41 +269,83 @@ class LiveTestEngine {
           attachments: 0,
           kind: 'manual',
         );
-        final archive = Archive()
-          ..addFile(ArchiveFile('database.db', dbBytes.length, dbBytes))
-          ..addFile(ArchiveFile('settings.json', 2, utf8.encode('{}')))
-          ..addFile(ArchiveFile('manifest.json',
-              utf8.encode(jsonEncode(manifest.toJson())).length,
-              utf8.encode(jsonEncode(manifest.toJson()))));
-        final zipped = Uint8List.fromList(ZipEncoder().encode(archive)!);
-        final encrypted = await EncryptionService.instance
-            .encryptBytesAsync(zipped, 'live-test-pass');
-        final wrapped = wrapWithManifest(encrypted, manifest);
+        // مفتاح أسرار تجريبي لهذا السيناريو فقط (في التطبيق مفتاح الجهاز
+        // في التخزين الآمن وبوابته البصمة).
+        final secretsKey = Uint8List.fromList(
+            List.generate(32, (i) => (i * 7 + 3) % 256));
+        const secretMarker = 'سر-لا-يظهر-في-الملف';
+        final tables = <String, List<Map<String, Object?>>>{
+          'notes': [
+            for (final r in rows)
+              {
+                'id': r['id'],
+                'title': r['is_locked'] == 1 ? secretMarker : r['title'],
+                'content': r['content'],
+                'type': r['type'],
+                'is_locked': r['is_locked'],
+                'is_archived': r['is_archived'],
+                'is_deleted': r['is_deleted'],
+              },
+          ],
+          'categories': [
+            {'id': 1, 'name': 'شخصي'}
+          ],
+          'tags': [
+            {'id': 1, 'name': 'وسم'}
+          ],
+        };
+        final zip = buildTwoLayerZip(
+          tables: tables,
+          attachments: const {},
+          settings: const {
+            'prefs': {'theme': 'dark'}
+          },
+          manifest: manifest,
+          vaultKeyBase64: base64Encode(List.filled(32, 9)),
+          secretsKey: secretsKey,
+        );
+        final wrapped = wrapWithManifest(zip, manifest);
+        // السر لا يظهر نصًا في بايتات الملف، والمفتاح غير محفوظ معه.
+        final asText = utf8.decode(wrapped, allowMalformed: true);
+        if (asText.contains(secretMarker)) {
+          throw 'السر ظهر نصًا في ملف النسخة';
+        }
+        if (asText.contains(base64Encode(secretsKey))) {
+          throw 'مفتاح الأسرار محفوظ مع الملف';
+        }
         final read = readManifestHeader(wrapped);
         if (read == null || read.notes != before) {
           throw 'وسم النسخة لا يطابق الأعداد';
         }
-        // تحقق خارجي دون استعادة.
-        final dec = await EncryptionService.instance
-            .decryptBytesAsync(stripManifestHeader(wrapped), 'live-test-pass');
-        final opened = ZipDecoder().decodeBytes(dec);
-        final names = opened.files.map((f) => f.name).toSet();
-        if (!names.contains('database.db') ||
-            !names.contains('settings.json')) {
-          throw 'النسخة ناقصة: $names';
+        // تحقق واستعادة الطبقة العامة بلا كلمة مرور ولا مفتاح.
+        final parsed = parseTwoLayerZip(stripManifestHeader(wrapped));
+        if (parsed == null) throw 'تعذّرت قراءة النسخة ذات الطبقتين';
+        final publicNotes = parsed.tables['notes'] ?? const [];
+        if (publicNotes.length != before) {
+          throw 'أعداد العامة ${publicNotes.length} لا تطابق $before';
         }
-        // استعادة في ملف معزول ومقارنة العدد.
-        final restoredPath = p.join(dir.path, 'restored.db');
-        final dbFile =
-            opened.files.firstWhere((f) => f.name == 'database.db');
-        await File(restoredPath)
-            .writeAsBytes(dbFile.content as List<int>, flush: true);
-        final restored = await openDatabase(restoredPath);
-        final after = countOf(
-            await restored.rawQuery('SELECT COUNT(*) c FROM notes'));
-        await restored.close();
-        if (after != before) throw 'بعد الاستعادة $after قبلها $before';
-        return 'نسخة مشفّرة شاملة بوسم $before ملاحظة وإعدادات، تحقق خارجي ناجح، استعادة معزولة طابقت العدد $after';
+        final leaked = publicNotes.where(
+            (r) => (r['title'] as String? ?? '').contains(secretMarker));
+        if (leaked.isNotEmpty) throw 'الطبقة العامة كشفت سرًا';
+        if (parsed.settings == null) throw 'الإعدادات غير موجودة في النسخة';
+        // الأسرار لا تُفتح بمفتاح خاطئ، وتُفتح بمفتاح الجهاز فقط.
+        var wrongFailed = false;
+        try {
+          parsed.decryptSecrets(
+              Uint8List.fromList(List.filled(32, 1)));
+        } catch (_) {
+          wrongFailed = true;
+        }
+        if (!wrongFailed) throw 'مفتاح خاطئ فتح طبقة الأسرار';
+        final secrets = parsed.decryptSecrets(secretsKey);
+        final secretTitles = secrets.notes
+            .map((r) => r['title'] as String? ?? '')
+            .where((t) => t == secretMarker)
+            .length;
+        if (secretTitles == 0) throw 'الأسرار لم ترجع بعد فكها بالمفتاح';
+        return 'نسخة بلا كلمة مرور: عامة $before ملاحظة وإعدادات استُعيدت '
+            'ومطابقة، $secretTitles سرًا مقفلًا لا يظهر في الملف ولا يُفتح '
+            'إلا بمفتاح الجهاز بعد البصمة';
       });
 
       // 8) نسخ صامتة واحتفاظ بآخر 10.
@@ -363,6 +404,7 @@ class LiveTestEngine {
   /// التطبيق الحالي الأصلي لا يُمس أبدًا (هذه التجريبية فقط).
   Future<List<LiveTestResult>> runLiveStage({
     required bool confirmedExternalBackup,
+    required Future<bool> Function() authorizeSecrets,
     required void Function(LiveTestResult) onResult,
   }) async {
     final results = <LiveTestResult>[];
@@ -379,6 +421,16 @@ class LiveTestEngine {
     }
     emit('بوابة النسخة الخارجية', true,
         'أكّدت وجود نسخة شاملة خارج التطبيق، والحالية الأصلية لا تُمس', 0);
+    // بوابة البصمة قبل أي تغيير: استعادة نسخة قبل الاختبار تفتح طبقة
+    // الأسرار ببصمتك، فنتأكد منها أولًا حتى لا ترجع الأسرار مقفلة.
+    final secretsOk = await authorizeSecrets();
+    if (!secretsOk) {
+      emit('بوابة البصمة لأسرار النسخة', false,
+          'أُوقف الاختبار قبل أي تغيير: لم تُؤكَّد البصمة لفتح كلمات المرور والخاصة في نسخة قبل الاختبار', 0);
+      return results;
+    }
+    emit('بوابة البصمة لأسرار النسخة', true,
+        'أُكّدت البصمة؛ نسخة قبل الاختبار بلا كلمة مرور وأسرارها تُفتح ببصمتك عند الاستيراد', 0);
 
     final backup = BackupService.instance;
     final repo = NoteRepository(AppDatabase.instance);
@@ -449,7 +501,8 @@ class LiveTestEngine {
       }
       final left = await repo.getNotes(search: marker);
       if (left.isNotEmpty) throw 'بقيت ${left.length} من بيانات الاختبار';
-      final restored = await backup.restoreAutoBackup(preFile);
+      final restored = await backup.restoreAutoBackup(preFile,
+              secretsAuthorized: true);
       if (!restored.success) throw 'فشل استيراد النسخة: ${restored.message}';
       final after = await backup.dataHealth();
       final same = counts(before) == counts(after);
@@ -467,7 +520,8 @@ class LiveTestEngine {
           await repo.deletePermanently(id);
         }
       } catch (_) {}
-      final restored = await backup.restoreAutoBackup(preFile);
+      final restored = await backup.restoreAutoBackup(preFile,
+              secretsAuthorized: true);
       final after = await backup.dataHealth();
       emit('فشل واستعادة نسخة قبل الاختبار', false,
           'توقف الاختبار بسبب: $e. الاستعادة ${restored.success ? 'نجحت' : 'فشلت'}، الأعداد الآن: ${counts(after)}',
