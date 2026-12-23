@@ -507,27 +507,67 @@ class BackupService {
   /// فحص نسخة قبل الاستعادة: يتحقق من كلمة المرور ويعيد وسمها
   /// (من الترويسة، أو من داخل الأرشيف، أو null لنسخة قديمة بلا وسم)
   /// دون أي تعديل على البيانات الحالية.
-  Future<({bool ok, BackupManifest? manifest, int attachments})>
-      inspectBackup(Uint8List bytes, String password) async {
+  /// تقرير فحص كامل (أداة تحقق خارجية بلا لمس البيانات): سلامة فك
+  /// التشفير، الوسم، وجود القاعدة ومفتاحي القاعدة والخزنة والإعدادات.
+  Future<
+      ({
+        bool ok,
+        bool decryptOk,
+        bool hasDb,
+        bool hasDbKey,
+        bool hasVaultKey,
+        bool hasSettings,
+        BackupManifest? manifest,
+        int attachments
+      })> inspectBackup(Uint8List bytes, String password) async {
+    BackupManifest? header = readManifestHeader(bytes);
     try {
       final zipped = await EncryptionService.instance
           .decryptBytesAsync(stripManifestHeader(bytes), password);
       final archive = ZipDecoder().decodeBytes(zipped);
-      var hasDb = false;
+      var hasDb = false, hasDbKey = false, hasVaultKey = false;
+      var hasSettings = false;
       var atts = 0;
-      BackupManifest? m = readManifestHeader(bytes);
+      BackupManifest? m = header;
       for (final f in archive) {
         if (!f.isFile) continue;
-        if (f.name == 'database.db') hasDb = true;
-        if (f.name.startsWith('attachments/')) atts++;
-        if (f.name == 'manifest.json' && m == null) {
-          m = BackupManifest.fromJson(
-              jsonDecode(utf8.decode(f.content as List<int>)));
+        switch (f.name) {
+          case 'database.db':
+            hasDb = (f.content as List<int>).length > 16;
+          case 'dbkey.txt':
+            hasDbKey = (f.content as List<int>).isNotEmpty;
+          case 'vaultkey.txt':
+            hasVaultKey = (f.content as List<int>).isNotEmpty;
+          case 'settings.json':
+            hasSettings = true;
+          case 'manifest.json':
+            m ??= BackupManifest.fromJson(
+                jsonDecode(utf8.decode(f.content as List<int>)));
+          default:
+            if (f.name.startsWith('attachments/')) atts++;
         }
       }
-      return (ok: hasDb, manifest: m, attachments: atts);
+      return (
+        ok: hasDb,
+        decryptOk: true,
+        hasDb: hasDb,
+        hasDbKey: hasDbKey,
+        hasVaultKey: hasVaultKey,
+        hasSettings: hasSettings,
+        manifest: m,
+        attachments: atts
+      );
     } catch (_) {
-      return (ok: false, manifest: null, attachments: 0);
+      return (
+        ok: false,
+        decryptOk: false,
+        hasDb: false,
+        hasDbKey: false,
+        hasVaultKey: false,
+        hasSettings: false,
+        manifest: header,
+        attachments: 0
+      );
     }
   }
 

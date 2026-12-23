@@ -540,14 +540,56 @@ class _BackupScreenState extends State<BackupScreen> {
 
 
 
+  /// أداة تحقق خارجية: اختيار ملف نسخة وفحصه كاملًا (وسم/أعداد/فك تشفير/
+  /// قاعدة/مفتاح خزنة) ومقارنته بالحالية — تقرير فقط، بلا أي استعادة
+  /// وبلا لمس البيانات.
   Future<void> _verifyBackup() async {
+    final bs = BackupService.instance;
+    final picked = await FilePicker.platform.pickFiles(
+      dialogTitle: 'اختر ملف النسخة للتحقق (دون استعادة)',
+      type: FileType.any,
+    );
+    final path = picked?.files.single.path;
+    if (path == null) return;
+    final bytes = await File(path).readAsBytes();
+    if (!mounted) return;
     final pwd = await _askPassword(S.of(context).t('bk_verify'));
     if (pwd == null || pwd.isEmpty) return;
     setState(() => _busy = true);
-    final r = await BackupService.instance.verifyBackupFile(pwd);
+    final info = await bs.inspectBackup(bytes, pwd);
+    final current = await bs.currentManifest();
     if (!mounted) return;
     setState(() => _busy = false);
-    _toast(r.message);
+    String yn(bool b) => b ? 'موجود ✓' : 'غير موجود ✗';
+    final m = info.manifest;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('تقرير فحص النسخة (دون استعادة)'),
+        content: SingleChildScrollView(
+          child: Text(
+            'فك التشفير: ${info.decryptOk ? 'سليم ✓' : 'فشل ✗ (كلمة مرور خاطئة أو ملف تالف)'}\n'
+            'الوسم الداخلي: ${m == null ? 'لا يوجد (نسخة قديمة)' : '${m.kindLabel} — ${DateFormat('yyyy/MM/dd HH:mm').format(m.createdAt)}'}\n'
+            'قاعدة البيانات: ${yn(info.hasDb)}\n'
+            'مفتاح القاعدة: ${yn(info.hasDbKey)}\n'
+            'مفتاح خزنة كلمات المرور: ${yn(info.hasVaultKey)}\n'
+            'الإعدادات: ${yn(info.hasSettings)}\n'
+            'المرفقات داخل النسخة: ${info.attachments}\n\n'
+            'المقارنة بالحالية:\n'
+            'ملاحظات: النسخة ${m?.notes ?? '؟'} — الحالية ${current.notes}\n'
+            'تصنيفات: النسخة ${m?.categories ?? '؟'} — الحالية ${current.categories}\n'
+            'وسوم: النسخة ${m?.tags ?? '؟'} — الحالية ${current.tags}\n'
+            'مرفقات: النسخة ${m?.attachments ?? info.attachments} — الحالية ${current.attachments}\n\n'
+            'لم تُمسّ أي بيانات؛ هذا فحص فقط.',
+          ),
+        ),
+        actions: [
+          FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('حسنًا')),
+        ],
+      ),
+    );
   }
 
   Future<void> _import() async {
@@ -758,8 +800,7 @@ class _BackupScreenState extends State<BackupScreen> {
                 child: ListTile(
                   leading: const Icon(Icons.verified_outlined),
                   title: Text(S.of(context).t('bk_verify')),
-                  subtitle: Text(
-                      S.of(context).t('bk_verify_desc')),
+                  subtitle: const Text('فحص ملف نسخة ومقارنته بالحالية — تقرير دون استعادة ودون لمس البيانات'),
                   onTap: _busy ? null : _verifyBackup,
                 ),
               ),
