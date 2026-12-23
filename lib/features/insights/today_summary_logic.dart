@@ -18,8 +18,8 @@ bool _sameDay(DateTime a, DateTime b) =>
 
 /// هل يقع التنبيه في [day]؟ يشمل المتكرر (يومي/أسبوعي/شهري/سنوي) بعد
 /// تاريخ بدايته. الهجري السنوي يُحسب بيومه الميلادي الأصلي فقط هنا.
-bool reminderOccursOn(Reminder r, DateTime day) {
-  if (!r.isActive) return false;
+bool reminderOccursOn(Reminder r, DateTime day, {bool ignoreActive = false}) {
+  if (!r.isActive && !ignoreActive) return false;
   final start = DateTime(r.time.year, r.time.month, r.time.day);
   final d = DateTime(day.year, day.month, day.day);
   if (d.isBefore(start)) return false;
