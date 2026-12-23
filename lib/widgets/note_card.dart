@@ -24,6 +24,10 @@ class NoteCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
+  /// إجراءات سريعة من زر ⋮ على البطاقة نفسها دون فتح الملاحظة
+  /// (تثبيت، تنبيه، أرشفة، مشاركة، نقل لتصنيف). null = بلا زر.
+  final VoidCallback? onQuickActions;
+
   /// عند true تُعرض محتويات الملاحظة المقفلة (داخل القسم السري بعد فتح القفل).
   final bool revealLocked;
 
@@ -37,6 +41,7 @@ class NoteCard extends StatelessWidget {
     required this.category,
     required this.onTap,
     required this.onLongPress,
+    this.onQuickActions,
     this.revealLocked = false,
     this.selectable = false,
     this.selected = false,
@@ -129,6 +134,18 @@ class NoteCard extends StatelessWidget {
                           color: onBg.withOpacity(0.7),
                           semanticLabel: S.of(context).t('pinned')),
                     ),
+                  if (onQuickActions != null && !selectable)
+                    InkWell(
+                      onTap: onQuickActions,
+                      borderRadius: BorderRadius.circular(20),
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(Icons.more_vert,
+                            size: 18,
+                            color: onBg.withOpacity(0.65),
+                            semanticLabel: 'إجراءات سريعة'),
+                      ),
+                    ),
                 ],
               ),
               if (note.title.trim().isNotEmpty) ...[
@@ -147,6 +164,7 @@ class NoteCard extends StatelessWidget {
                 _hiddenBody(context, onBg)
               else ...[
                 _body(context, onBg),
+                _attachmentNames(context, onBg),
                 _tagChips(context, onBg),
               ],
               _footer(context, onBg),
@@ -437,6 +455,46 @@ class NoteCard extends StatelessWidget {
     }
   }
 
+  /// أسماء المرفقات على البطاقة مع إبراز كلمة البحث — كي يظهر سبب ظهور
+  /// الملاحظة في نتائج البحث الشامل حين تكون المطابقة في اسم مرفق.
+  Widget _attachmentNames(BuildContext context, Color onBg) {
+    final names = <String>[
+      for (final a in note.attachments)
+        (a.name != null && a.name!.trim().isNotEmpty)
+            ? a.name!
+            : a.path.split('/').last,
+      if (note.pdfPath != null) note.pdfPath!.split('/').last,
+      if (note.audioPath != null) note.audioPath!.split('/').last,
+      if (note.imagePath != null) note.imagePath!.split('/').last,
+      if (note.drawingPath != null) note.drawingPath!.split('/').last,
+    ];
+    if (names.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final name in names.take(3))
+            Row(children: [
+              Icon(Icons.attach_file, size: 13, color: onBg.withOpacity(0.55)),
+              const SizedBox(width: 4),
+              Expanded(
+                child: _highlight(
+                    context,
+                    name,
+                    TextStyle(fontSize: 11.5, color: onBg.withOpacity(0.75)),
+                    maxLines: 1),
+              ),
+            ]),
+          if (names.length > 3)
+            Text('+${names.length - 3} مرفقات أخرى',
+                style:
+                    TextStyle(fontSize: 11, color: onBg.withOpacity(0.55))),
+        ],
+      ),
+    );
+  }
+
   /// شرائح الوسوم الملوّنة على البطاقة (حتى 3 + «N+») — تُظهر التنظيم بنظرة.
   Widget _tagChips(BuildContext context, Color onBg) {
     if (note.tags.isEmpty) return const SizedBox.shrink();
@@ -474,11 +532,14 @@ class NoteCard extends StatelessWidget {
                         color: colorOf(t), shape: BoxShape.circle),
                   ),
                   const SizedBox(width: 5),
-                  Text(t,
-                      style: TextStyle(
+                  _highlight(
+                      context,
+                      t,
+                      TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: onBg.withOpacity(0.85))),
+                          color: onBg.withOpacity(0.85)),
+                      maxLines: 1),
                 ],
               ),
             ),

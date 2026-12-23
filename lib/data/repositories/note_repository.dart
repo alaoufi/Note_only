@@ -22,6 +22,24 @@ class NoteRepository {
 
   Future<Database> get _db async => _appDb.database;
 
+  /// مطابقة البحث الشامل لملاحظة واحدة (نقية — قابلة للاختبار): العنوان،
+  /// النص، الوسوم، وأسماء/مسارات المرفقات (المتعددة والمفردة).
+  static bool noteMatchesSearch(Note note, String query) {
+    final needle = normalizeArabic(query.trim());
+    if (needle.isEmpty) return true;
+    bool hit(String? s) =>
+        s != null && s.isNotEmpty && normalizeArabic(s).contains(needle);
+    if (hit(note.title) || hit(note.content)) return true;
+    if (note.tags.any(hit)) return true;
+    for (final a in note.attachments) {
+      if (hit(a.name) || hit(a.path.split('/').last)) return true;
+    }
+    return hit(note.imagePath?.split('/').last) ||
+        hit(note.audioPath?.split('/').last) ||
+        hit(note.pdfPath?.split('/').last) ||
+        hit(note.drawingPath?.split('/').last);
+  }
+
   // ---------------------------------------------------------------------------
   // قراءة الملاحظات
   // ---------------------------------------------------------------------------
@@ -108,19 +126,13 @@ class NoteRepository {
     };
     sql += ' ORDER BY n.is_pinned DESC, $order';
 
-    var rows = await db.rawQuery(sql, args);
-    // فلترة نصّية ذكيّة (عربية) على العنوان والمحتوى بعد الجلب.
+    final rows = await db.rawQuery(sql, args);
+    final notes = await _attachTags(db, rows);
+    // بحث شامل واحد: العنوان والنص والوسوم وأسماء المرفقات، بتطبيع عربي
+    // ذكي. العدد المعروض في الواجهة هو طول هذه القائمة نفسها فيطابقها دائمًا.
     final q = search?.trim() ?? '';
-    if (q.isNotEmpty) {
-      final needle = normalizeArabic(q);
-      rows = rows.where((r) {
-        final title = (r['title'] as String?) ?? '';
-        final content = (r['content'] as String?) ?? '';
-        return normalizeArabic(title).contains(needle) ||
-            normalizeArabic(content).contains(needle);
-      }).toList();
-    }
-    return _attachTags(db, rows);
+    if (q.isEmpty) return notes;
+    return notes.where((n) => noteMatchesSearch(n, q)).toList();
   }
 
   /// معرّفات ملاحظات كلمات المرور مع عناوينها المعروضة (لاختيار «العلاقات»)،

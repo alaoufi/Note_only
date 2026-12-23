@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/l10n/app_strings.dart';
 import '../data/models/enums.dart';
 import '../data/models/note.dart';
+import '../features/editor/note_reminders_sheet.dart';
 import '../features/editor/rich_text_field.dart';
 import '../features/editor/share_image_screen.dart';
 import '../features/home/notes_provider.dart';
@@ -90,6 +91,64 @@ Future<void> showNoteActions(BuildContext context, Note note,
                 await provider.togglePin(note);
               },
             ),
+            // إجراءات سريعة من البطاقة دون فتح الملاحظة: تنبيه، أرشفة،
+            // مشاركة، نقل لتصنيف (مع التثبيت أعلاه).
+            if (note.id != null)
+              tile(Icons.notifications_outlined, 'تنبيه', () async {
+                Navigator.pop(context);
+                await showNoteRemindersSheet(context,
+                    noteId: note.id!,
+                    noteTitle: note.title,
+                    noteBody: _asText(note));
+              }),
+            tile(
+              note.isArchived ? Icons.unarchive_outlined : Icons.archive_outlined,
+              note.isArchived ? s.t('unarchive') : s.t('archive'),
+              () async {
+                Navigator.pop(context);
+                await provider.setArchived(note, !note.isArchived);
+              },
+            ),
+            tile(Icons.share, s.t('share'), () async {
+              Navigator.pop(context);
+              await SharePlus.instance.share(ShareParams(text: _asText(note)));
+            }),
+            if (note.id != null)
+              tile(Icons.drive_file_move_outline, 'نقل لتصنيف', () async {
+                Navigator.pop(context);
+                final chosen = await showModalBottomSheet<int?>(
+                  context: context,
+                  showDragHandle: true,
+                  builder: (ctx) => SafeArea(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.inbox_outlined),
+                          title: Text(s.t('no_category')),
+                          trailing: note.categoryId == null
+                              ? const Icon(Icons.check)
+                              : null,
+                          onTap: () => Navigator.pop(ctx, -1),
+                        ),
+                        for (final c in provider.categories)
+                          ListTile(
+                            leading: CircleAvatar(
+                                radius: 8, backgroundColor: Color(c.color)),
+                            title: Text(c.name),
+                            trailing: note.categoryId == c.id
+                                ? const Icon(Icons.check)
+                                : null,
+                            onTap: () => Navigator.pop(ctx, c.id),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+                if (chosen == null) return;
+                await provider.bulkSetCategory(
+                    [note.id!], chosen == -1 ? null : chosen);
+              }),
             tile(
               note.isFavorite ? Icons.star : Icons.star_border,
               note.isFavorite ? s.t('unfavorite') : s.t('favorite'),
@@ -186,10 +245,6 @@ Future<void> showNoteActions(BuildContext context, Note note,
                     SnackBar(content: Text(s.t('copied'))));
               }
             }),
-            tile(Icons.share, s.t('share'), () async {
-              Navigator.pop(context);
-              await SharePlus.instance.share(ShareParams(text: _asText(note)));
-            }),
             tile(Icons.email_outlined, 'إرسال بالبريد', () async {
               Navigator.pop(context);
               final subject = note.title.trim().isEmpty
@@ -231,14 +286,6 @@ Future<void> showNoteActions(BuildContext context, Note note,
                     SnackBar(content: Text('تعذّر التصدير: $e')));
               }
             }),
-            tile(
-              note.isArchived ? Icons.unarchive_outlined : Icons.archive_outlined,
-              note.isArchived ? s.t('unarchive') : s.t('archive'),
-              () async {
-                Navigator.pop(context);
-                await provider.setArchived(note, !note.isArchived);
-              },
-            ),
             const Divider(height: 1),
             // حذف واضح بأسفل القائمة (أحمر) مع رسالة تأكيد.
             tile(Icons.delete_outline, s.t('delete'), () async {

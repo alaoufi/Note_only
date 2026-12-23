@@ -18,6 +18,7 @@ import '../../services/sync/sync_service.dart';
 import '../../services/update_service.dart';
 import '../backup/backup_screen.dart';
 import '../favorites/favorites_screen.dart';
+import '../insights/today_summary_screen.dart';
 import '../insights/weekly_summary_screen.dart';
 import '../tags/tags_screen.dart';
 import '../editor/note_editor_screen.dart';
@@ -444,6 +445,8 @@ class _HomeScreenState extends State<HomeScreen> {
             open(const FavoritesScreen());
           case 'tags':
             open(const TagsScreen());
+          case 'today':
+            open(const TodaySummaryScreen());
           case 'weekly':
             open(const WeeklySummaryScreen());
           case 'sortby':
@@ -460,6 +463,9 @@ class _HomeScreenState extends State<HomeScreen> {
             value: 'favorites', child: _menuRow(Icons.star, s.t('favorites'))),
         PopupMenuItem<String>(
             value: 'tags', child: _menuRow(Icons.tag, s.t('tags_page'))),
+        PopupMenuItem<String>(
+            value: 'today',
+            child: _menuRow(Icons.today_outlined, 'ملخص اليوم')),
         PopupMenuItem<String>(
             value: 'weekly',
             child: _menuRow(Icons.insights_outlined, s.t('weekly_summary'))),
@@ -681,6 +687,14 @@ class _HomeScreenState extends State<HomeScreen> {
             : () => _openNote(n),
         onLongPress: _selecting
             ? () => _toggleSelect(n.id)
+            : () => showNoteActions(context, n, onSelect: () {
+                  setState(() {
+                    _selecting = true;
+                    if (n.id != null) _selected.add(n.id!);
+                  });
+                }),
+        onQuickActions: _selecting
+            ? null
             : () => showNoteActions(context, n, onSelect: () {
                   setState(() {
                     _selecting = true;
@@ -1028,6 +1042,14 @@ class _HomeScreenState extends State<HomeScreen> {
               // الاسم نُقل للقائمة الجانبية و«حول التطبيق»؛ نُبقي الشريط غير مزدحم
               // كي تبقى أيقونة القائمة (☰) ظاهرة. (المفضّلة/المعلومات في القائمة الجانبية.)
               const Spacer(),
+              IconButton(
+                tooltip: 'ملخص اليوم',
+                icon: const Icon(Icons.today_outlined),
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const TodaySummaryScreen())),
+              ),
               IconButton(
                 tooltip: s.t('search_hint'),
                 icon: Icon(_searching ? Icons.search_off : Icons.search),
