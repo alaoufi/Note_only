@@ -21,11 +21,13 @@ import '../data/repositories/category_repository.dart';
 import '../data/repositories/note_repository.dart';
 import '../data/repositories/reminder_repository.dart';
 import 'backup_manifest.dart';
+import 'data_health.dart';
 import 'encryption_service.dart';
 import 'file_service.dart';
 import 'vault_service.dart';
 
 export 'backup_manifest.dart' show BackupManifest;
+export 'data_health.dart' show DataHealth, BackupFreshness, backupFreshness;
 
 /// نتيجة عملية النسخ الاحتياطي.
 class BackupResult {
@@ -397,6 +399,79 @@ class BackupService {
       attachments: atts,
       kind: kind,
     );
+  }
+
+  /// أعداد كل وعاء بتعريفات قوائمه نفسها + مطابقة «الكل» بالإجمالي.
+  Future<DataHealth> dataHealth() async {
+    final db = await AppDatabase.instance.database;
+    Future<int> count(String sql, [List<Object?> args = const []]) async {
+      final rows = await db.rawQuery(sql, args);
+      return (rows.first.values.first as num?)?.toInt() ?? 0;
+    }
+
+    const pw = 'password', tr = 'treatment';
+    final visible = await count(
+        "SELECT COUNT(*) FROM notes WHERE is_deleted=0 AND is_archived=0 "
+        "AND is_locked=0 AND type NOT IN (?,?)", [pw, tr]);
+    final total =
+        await count('SELECT COUNT(*) FROM notes WHERE is_deleted=0');
+    // تقسيم غير الظاهرة بلا تداخل (أولوية: مؤرشفة، كلمات، علاجات، مقفلة).
+    final hArch = await count(
+        'SELECT COUNT(*) FROM notes WHERE is_deleted=0 AND is_archived=1');
+    final hPw = await count(
+        "SELECT COUNT(*) FROM notes WHERE is_deleted=0 AND is_archived=0 "
+        "AND type=?", [pw]);
+    final hTr = await count(
+        "SELECT COUNT(*) FROM notes WHERE is_deleted=0 AND is_archived=0 "
+        "AND type=?", [tr]);
+    final hLocked = await count(
+        "SELECT COUNT(*) FROM notes WHERE is_deleted=0 AND is_archived=0 "
+        "AND is_locked=1 AND type NOT IN (?,?)", [pw, tr]);
+    var atts = 0;
+    try {
+      final attDir = await FileService.instance.attachmentsDir();
+      if (await attDir.exists()) {
+        atts = attDir.listSync().whereType<File>().length;
+      }
+    } catch (_) {}
+    return DataHealth(
+      visible: visible,
+      totalNonDeleted: total,
+      hiddenArchived: hArch,
+      hiddenPasswords: hPw,
+      hiddenTreatments: hTr,
+      hiddenLocked: hLocked,
+      archived: hArch,
+      locked: await count(
+          "SELECT COUNT(*) FROM notes WHERE is_locked=1 AND is_deleted=0 "
+          "AND is_archived=0 AND type != ?", [pw]),
+      passwords: await count(
+          "SELECT COUNT(*) FROM notes WHERE type=? AND is_deleted=0", [pw]),
+      treatments: await count(
+          "SELECT COUNT(*) FROM notes WHERE type=? AND is_deleted=0", [tr]),
+      trash: await count('SELECT COUNT(*) FROM notes WHERE is_deleted=1'),
+      categories: await count('SELECT COUNT(*) FROM categories'),
+      tags: await count('SELECT COUNT(*) FROM tags'),
+      attachments: atts,
+      reminders: await count('SELECT COUNT(*) FROM reminders'),
+      activeReminders:
+          await count('SELECT COUNT(*) FROM reminders WHERE is_active=1'),
+    );
+  }
+
+  /// أحدث نسخة معروفة (خارجية أو تلقائية أو ملف موجود) لتنبيه القدم/الفقد.
+  Future<DateTime?> latestKnownBackupDate() async {
+    final dates = <DateTime?>[
+      await lastExternalBackup(),
+      await lastAutoBackup(),
+    ];
+    try {
+      final known = await listKnownBackups();
+      if (known.isNotEmpty) dates.add(known.first.date);
+    } catch (_) {}
+    final live = dates.whereType<DateTime>().toList();
+    if (live.isEmpty) return null;
+    return live.reduce((a, b) => a.isAfter(b) ? a : b);
   }
 
   /// يقرأ وسم نسخة من بايتاتها دون فك تشفير (null للنسخ القديمة بلا وسم).

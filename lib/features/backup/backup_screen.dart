@@ -205,6 +205,92 @@ class _BackupScreenState extends State<BackupScreen> {
     );
   }
 
+
+  /// بطاقة صحة البيانات: أعداد كل وعاء بتعريف قائمته، ومطابقة «الكل»
+  /// الظاهرة بإجمالي غير المحذوفة، وتنبيه نسخة مفقودة/قديمة.
+  Widget _dataHealthCard(BuildContext context) {
+    final bs = BackupService.instance;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              const Icon(Icons.monitor_heart_outlined, size: 20),
+              const SizedBox(width: 8),
+              Text('صحة البيانات',
+                  style: Theme.of(context).textTheme.titleSmall),
+            ]),
+            const SizedBox(height: 8),
+            FutureBuilder(
+              future: Future.wait<dynamic>(
+                  [bs.dataHealth(), bs.latestKnownBackupDate()]),
+              builder: (context, snap) {
+                if (!snap.hasData) {
+                  return const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: CircularProgressIndicator());
+                }
+                final h = snap.data![0] as DataHealth;
+                final latest = snap.data![1] as DateTime?;
+                final fresh = backupFreshness(latest, DateTime.now());
+                Widget row(String label, int n) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(children: [
+                        Expanded(child: Text(label)),
+                        Text('$n',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold)),
+                      ]),
+                    );
+                return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      row('الكل الظاهرة في الرئيسية', h.visible),
+                      row('مؤرشفة', h.archived),
+                      row('مقفلة (سرية)', h.locked),
+                      row('كلمات مرور', h.passwords),
+                      row('علاجات', h.treatments),
+                      row('في سلة المحذوفات', h.trash),
+                      row('تصنيفات', h.categories),
+                      row('وسوم', h.tags),
+                      row('مرفقات', h.attachments),
+                      row('تذكيرات (نشطة ${h.activeReminders})',
+                          h.reminders),
+                      const Divider(),
+                      Text(h.reconciliationLine,
+                          style: Theme.of(context).textTheme.bodySmall),
+                      const SizedBox(height: 6),
+                      Row(children: [
+                        Icon(
+                            fresh == BackupFreshness.fresh
+                                ? Icons.verified_outlined
+                                : Icons.warning_amber_outlined,
+                            size: 18,
+                            color: fresh == BackupFreshness.fresh
+                                ? Colors.green
+                                : Colors.orange),
+                        const SizedBox(width: 6),
+                        Expanded(
+                            child: Text(switch (fresh) {
+                          BackupFreshness.missing =>
+                            'لا توجد نسخة احتياطية معروفة — خذ نسخة الآن',
+                          BackupFreshness.stale =>
+                            'آخر نسخة قديمة (${DateFormat('yyyy/MM/dd').format(latest!)}) — يُنصح بنسخة جديدة',
+                          BackupFreshness.fresh =>
+                            'آخر نسخة حديثة (${DateFormat('yyyy/MM/dd HH:mm').format(latest!)})',
+                        })),
+                      ]),
+                    ]);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// بطاقة إعدادات النسخ الاحتياطي التلقائي.
   Widget _autoBackupCard(BuildContext context) {
     return Card(
@@ -632,6 +718,8 @@ class _BackupScreenState extends State<BackupScreen> {
                 padding: const EdgeInsets.all(16),
             children: [
               _statusCard(context),
+              const SizedBox(height: 8),
+              _dataHealthCard(context),
               const SizedBox(height: 8),
               Card(
                 child: ListTile(
