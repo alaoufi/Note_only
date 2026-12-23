@@ -259,7 +259,7 @@ class LiveTestEngine {
       // 7) نسخ احتياطي شامل وتحقق واستعادة ومطابقة أعداد.
       await scenario('نسخ شامل وتحقق واستعادة', () async {
         final before = await q('SELECT COUNT(*) c FROM notes');
-        await database.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+        await database.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
         final dbBytes = await File(p.join(dir.path, 'live_test.db'))
             .readAsBytes();
         final manifest = BackupManifest(

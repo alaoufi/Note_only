@@ -86,7 +86,7 @@ class AppDatabase {
       );
 
   Future<void> _configure(Database db) async {
-    await db.execute('PRAGMA foreign_keys = ON');
+    await db.rawQuery('PRAGMA foreign_keys = ON');
   }
 
   /// يحوّل قاعدة بيانات نصّية إلى مشفّرة بأمان دون فقدان البيانات.
@@ -303,7 +303,7 @@ class AppDatabase {
     if (oldVersion < 8) {
       // تنبيهات مستقلّة: note_id يصبح اختياريًّا + عمود عنوان. نعيد بناء الجدول
       // لأن SQLite لا يسمح بإزالة قيد NOT NULL. (إضافة فقط — لا تُفقد تذكيراتك.)
-      await db.execute('PRAGMA foreign_keys=off');
+      await db.rawQuery('PRAGMA foreign_keys=off');
       await db.execute('''
         CREATE TABLE reminders_new (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -326,7 +326,7 @@ class AppDatabase {
       await db.execute('ALTER TABLE reminders_new RENAME TO reminders');
       await db.execute(
           'CREATE INDEX idx_reminders_note ON reminders (note_id)');
-      await db.execute('PRAGMA foreign_keys=on');
+      await db.rawQuery('PRAGMA foreign_keys=on');
     }
     if (oldVersion < 9) {
       // معرّف عالمي ثابت لكل ملاحظة (للمزامنة السحابية). نملأ الملاحظات الحالية
