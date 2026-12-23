@@ -10,7 +10,10 @@ import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../../data/models/enums.dart';
 import '../../data/models/note.dart';
 import '../../data/models/reminder.dart';
+import '../../data/database/app_database.dart';
 import '../../data/repositories/note_repository.dart';
+import '../../data/repositories/reminder_repository.dart';
+import '../../services/backup_service.dart';
 import '../../services/backup_manifest.dart';
 import '../../services/encryption_service.dart';
 import '../insights/today_summary_logic.dart';
@@ -348,6 +351,127 @@ class LiveTestEngine {
             : 'تعذّر حذف مجلد الاختبار المؤقت',
         sw.elapsedMilliseconds,
       ));
+    }
+    return results;
+  }
+
+  /// المرحلة الثانية الأقوى: اختبار على بيانات التجريبية الحية نفسها.
+  /// لا تبدأ إلا بعد تأكيد وجود نسخة شاملة محفوظة خارج التطبيق،
+  /// وتأخذ نسخة «قبل الاختبار» مؤرخة، ثم تحذف بيانات الاختبار كاملة
+  /// وتستورد النسخة من جديد وتقارن الأعداد رقمًا برقم.
+  /// عند أي فشل: توقف واستعادة نسخة قبل الاختبار.
+  /// التطبيق الحالي الأصلي لا يُمس أبدًا (هذه التجريبية فقط).
+  Future<List<LiveTestResult>> runLiveStage({
+    required bool confirmedExternalBackup,
+    required void Function(LiveTestResult) onResult,
+  }) async {
+    final results = <LiveTestResult>[];
+    void emit(String name, bool ok, String detail, int ms) {
+      final r = LiveTestResult(name, ok, detail, ms);
+      results.add(r);
+      onResult(r);
+    }
+
+    if (!confirmedExternalBackup) {
+      emit('بوابة النسخة الخارجية', false,
+          'أُوقف الاختبار: أكّد أولًا وجود نسخة احتياطية شاملة محفوظة خارج التطبيق', 0);
+      return results;
+    }
+    emit('بوابة النسخة الخارجية', true,
+        'أكّدت وجود نسخة شاملة خارج التطبيق، والحالية الأصلية لا تُمس', 0);
+
+    final backup = BackupService.instance;
+    final repo = NoteRepository(AppDatabase.instance);
+    final reminders = ReminderRepository(AppDatabase.instance);
+    String counts(DataHealth h) =>
+        'الكل ${h.visible}، الإجمالي ${h.totalNonDeleted}، مؤرشفة ${h.archived}، '
+        'مقفلة ${h.locked}، كلمات ${h.passwords}، علاجات ${h.treatments}، '
+        'سلة ${h.trash}، تصنيفات ${h.categories}، وسوم ${h.tags}، '
+        'مرفقات ${h.attachments}، تنبيهات ${h.reminders}';
+
+    final sw = Stopwatch()..start();
+    final before = await backup.dataHealth();
+    final pre = await backup.runSilentBackup();
+    if (!pre.success || pre.filePath == null) {
+      emit('نسخة قبل الاختبار', false,
+          'أُوقف الاختبار: فشلت نسخة قبل الاختبار (${pre.message})', sw.elapsedMilliseconds);
+      return results;
+    }
+    // نسخة مؤرخة باسم واضح تبقى ظاهرة في تبويب النسخ.
+    final stamp = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final preName =
+        'قبل_الاختبار_${stamp.year}-${two(stamp.month)}-${two(stamp.day)}_${two(stamp.hour)}${two(stamp.minute)}${two(stamp.second)}.mdkbak';
+    final preFile = await File(pre.filePath!)
+        .copy(p.join(File(pre.filePath!).parent.path, preName));
+    emit('نسخة قبل الاختبار', true,
+        'أُخذت نسخة مؤرخة «$preName» قبل أي تغيير. الأعداد قبل: ${counts(before)}',
+        sw.elapsedMilliseconds);
+
+    const marker = '__اختبار_حي__';
+    final ids = <int>[];
+    try {
+      sw.reset();
+      final now = DateTime.now();
+      for (var i = 0; i < 300; i++) {
+        ids.add(await repo.insertNote(Note(
+          title: '$marker $i',
+          content: 'بيانات اختبار حي تُحذف بعد الاختبار $i',
+          tags: const ['اختبار-حي'],
+          createdAt: now,
+          updatedAt: now,
+        )));
+      }
+      final found = await repo.getNotes(search: marker);
+      if (found.length != 300) {
+        throw 'بحث بيانات الاختبار وجد ${found.length} لا 300';
+      }
+      for (var i = 0; i < 10; i++) {
+        await repo.setPinned(ids[i], true);
+        await repo.setArchived(ids[10 + i], true);
+      }
+      for (var i = 0; i < 60; i++) {
+        await reminders.insert(Reminder(
+          noteId: ids[i % 30],
+          time: now.add(const Duration(days: 1)),
+          notificationId: 900000 + i,
+        ));
+      }
+      emit('اختبار على البيانات الحية', true,
+          'أُضيفت 300 ملاحظة اختبار موسومة و60 تنبيهًا، البحث وجدها كلها، ثُبّتت 10 وأُرشفت 10',
+          sw.elapsedMilliseconds);
+
+      // حذف بيانات الاختبار كاملة ثم استيراد نسخة قبل الاختبار من جديد.
+      sw.reset();
+      for (final id in ids) {
+        await reminders.deleteForNote(id);
+        await repo.deletePermanently(id);
+      }
+      final left = await repo.getNotes(search: marker);
+      if (left.isNotEmpty) throw 'بقيت ${left.length} من بيانات الاختبار';
+      final restored = await backup.restoreAutoBackup(preFile);
+      if (!restored.success) throw 'فشل استيراد النسخة: ${restored.message}';
+      final after = await backup.dataHealth();
+      final same = counts(before) == counts(after);
+      emit('حذف الاختبار واستيراد النسخة ومقارنة الأعداد', same,
+          same
+              ? 'حُذفت بيانات الاختبار كاملة واستُوردت نسخة قبل الاختبار، الأعداد مطابقة رقمًا برقم: ${counts(after)}'
+              : 'الأعداد اختلفت. قبل: ${counts(before)} | بعد: ${counts(after)}',
+          sw.elapsedMilliseconds);
+    } catch (e) {
+      // عند أي فشل: توقف واستعادة نسخة قبل الاختبار.
+      sw.reset();
+      try {
+        for (final id in ids) {
+          await reminders.deleteForNote(id);
+          await repo.deletePermanently(id);
+        }
+      } catch (_) {}
+      final restored = await backup.restoreAutoBackup(preFile);
+      final after = await backup.dataHealth();
+      emit('فشل واستعادة نسخة قبل الاختبار', false,
+          'توقف الاختبار بسبب: $e. الاستعادة ${restored.success ? 'نجحت' : 'فشلت'}، الأعداد الآن: ${counts(after)}',
+          sw.elapsedMilliseconds);
     }
     return results;
   }

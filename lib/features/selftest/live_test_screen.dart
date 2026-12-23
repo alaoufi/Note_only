@@ -16,6 +16,7 @@ class _LiveTestScreenState extends State<LiveTestScreen> {
   final List<LiveTestResult> _results = [];
   bool _running = false;
   bool _done = false;
+  bool _confirmedExternal = false;
 
   Future<void> _start() async {
     setState(() {
@@ -26,6 +27,13 @@ class _LiveTestScreenState extends State<LiveTestScreen> {
     await LiveTestEngine().run((r) {
       if (mounted) setState(() => _results.add(r));
     });
+    // المرحلة الثانية الأقوى على بيانات التجريبية الحية.
+    await LiveTestEngine().runLiveStage(
+      confirmedExternalBackup: _confirmedExternal,
+      onResult: (r) {
+        if (mounted) setState(() => _results.add(r));
+      },
+    );
     if (mounted) {
       setState(() {
         _running = false;
@@ -56,6 +64,18 @@ class _LiveTestScreenState extends State<LiveTestScreen> {
             ),
           ),
           const SizedBox(height: 12),
+          CheckboxListTile(
+            value: _confirmedExternal,
+            onChanged: _running
+                ? null
+                : (v) => setState(() => _confirmedExternal = v ?? false),
+            title: const Text(
+                'أؤكد وجود نسخة احتياطية شاملة محفوظة خارج التطبيق'),
+            subtitle: const Text(
+                'شرط للمرحلة الثانية على بيانات التجريبية الحية. '
+                'سيأخذ التطبيق نسخة «قبل الاختبار» مؤرخة، وعند أي فشل يستعيدها. '
+                'التطبيق الحالي الأصلي لا يُمس أبدًا.'),
+          ),
           FilledButton.icon(
             onPressed: _running ? null : _start,
             icon: _running
@@ -64,7 +84,7 @@ class _LiveTestScreenState extends State<LiveTestScreen> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.play_arrow),
-            label: Text(_running ? 'جارٍ الاختبار…' : 'ابدأ الاختبار الحي'),
+            label: Text(_running ? 'جارٍ الاختبار…' : 'ابدأ الاختبار الحي بمرحلتيه'),
           ),
           if (_results.isNotEmpty) ...[
             const SizedBox(height: 12),
