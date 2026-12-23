@@ -208,6 +208,8 @@ class _PasswordFormState extends State<PasswordForm> {
   }
 
   void _generate() {
+    // لا توليد فوق كلمة مكتوبة أو ملصوقة: التوليد لحقل فارغ فقط.
+    if (_password.text.isNotEmpty) return;
     const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
     const lower = 'abcdefghijkmnpqrstuvwxyz';
     const digits = '23456789';
@@ -454,11 +456,14 @@ class _PasswordFormState extends State<PasswordForm> {
               suffixIcon: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(
-                tooltip: s.t('pw_generate'),
-                icon: const Icon(Icons.casino_outlined),
-                onPressed: _generate,
-              ),
+              // زرّ التوليد يختفي بمجرّد الكتابة أو اللصق، ولا يظهر إلا
+              // والحقل فارغ كي لا يكتب فوق كلمة موجودة.
+              if (_password.text.isEmpty)
+                IconButton(
+                  tooltip: s.t('pw_generate'),
+                  icon: const Icon(Icons.casino_outlined),
+                  onPressed: _generate,
+                ),
               IconButton(
                 tooltip: _obscure ? s.t('pw_show') : s.t('pw_hide'),
                 icon: Icon(_obscure ? Icons.visibility : Icons.visibility_off),

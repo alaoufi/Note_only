@@ -18,6 +18,11 @@ class PasswordEntry {
   final List<int> relations; // العلاقات (معرّفات ملاحظات مرتبطة)
   final String notes; // ملاحظات
 
+  /// نصّ كلمة المرور المشفّر كما هو في التخزين حين يتعذّر فكّه بمفتاح
+  /// الخزنة الحالي (مثلًا بعد استعادة نسخة من تثبيت آخر). يُحفَظ كما هو
+  /// عند الحفظ كي لا يمسح الحفظ التلقائي كلمة المرور الأصلية.
+  final String preservedEnc;
+
   const PasswordEntry({
     this.title = '',
     this.username = '',
@@ -26,6 +31,7 @@ class PasswordEntry {
     this.website = '',
     this.relations = const [],
     this.notes = '',
+    this.preservedEnc = '',
   });
 
   PasswordEntry copyWith({
@@ -36,6 +42,7 @@ class PasswordEntry {
     String? website,
     List<int>? relations,
     String? notes,
+    String? preservedEnc,
   }) {
     return PasswordEntry(
       title: title ?? this.title,
@@ -45,6 +52,7 @@ class PasswordEntry {
       website: website ?? this.website,
       relations: relations ?? this.relations,
       notes: notes ?? this.notes,
+      preservedEnc: preservedEnc ?? this.preservedEnc,
     );
   }
 
@@ -54,8 +62,9 @@ class PasswordEntry {
     return jsonEncode({
       'title': title,
       'username': username,
-      'password_enc':
-          password.isEmpty ? '' : VaultService.instance.encrypt(password),
+      'password_enc': password.isNotEmpty
+          ? VaultService.instance.encrypt(password)
+          : preservedEnc,
       'email': email,
       'website': website,
       'relations': relations,
@@ -72,12 +81,15 @@ class PasswordEntry {
       final enc = (map['password_enc'] as String?) ?? '';
       final oldSite = (map['site'] as String?) ?? '';
       final oldApp = (map['app'] as String?) ?? '';
+      final plain = enc.isEmpty ? '' : VaultService.instance.decrypt(enc);
       return PasswordEntry(
+        // فشل الفكّ (مفتاح خزنة مختلف) لا يعني كلمة فارغة: احتفظ بالمشفّر.
+        preservedEnc: (enc.isNotEmpty && plain.isEmpty) ? enc : '',
         title: (map['title'] as String?)?.isNotEmpty == true
             ? map['title'] as String
             : oldApp,
         username: (map['username'] as String?) ?? '',
-        password: enc.isEmpty ? '' : VaultService.instance.decrypt(enc),
+        password: plain,
         email: (map['email'] as String?) ?? '',
         website: (map['website'] as String?)?.isNotEmpty == true
             ? map['website'] as String

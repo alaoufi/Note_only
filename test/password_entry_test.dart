@@ -45,6 +45,20 @@ void main() {
       expect(PasswordEntry.titleFromJson(''), 'كلمة مرور');
     });
 
+    test('المشفّر غير القابل للفكّ يُحفَظ كما هو ولا يُمسح عند الحفظ', () {
+      // كلمة مشفّرة بمفتاح خزنة آخر: الفكّ يفشل فيرجع فارغًا، لكن الحفظ
+      // التلقائي يجب ألا يستبدل المشفّر الأصلي بفراغ.
+      final stored = jsonEncode({
+        'title': 'بنك',
+        'password_enc': 'aGVsbG8td29ybGQtdGhpcy1pcw==',
+      });
+      final e = PasswordEntry.fromStoredJson(stored);
+      expect(e.password, isEmpty);
+      expect(e.preservedEnc, 'aGVsbG8td29ybGQtdGhpcy1pcw==');
+      final resaved = jsonDecode(e.toStoredJson()) as Map<String, dynamic>;
+      expect(resaved['password_enc'], 'aGVsbG8td29ybGQtdGhpcy1pcw==');
+    });
+
     test('isEmpty و displayTitle', () {
       expect(const PasswordEntry().isEmpty, isTrue);
       expect(const PasswordEntry(relations: [1]).isEmpty, isFalse);

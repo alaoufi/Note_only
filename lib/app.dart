@@ -6,10 +6,8 @@ import 'package:provider/provider.dart';
 
 import 'core/l10n/app_strings.dart';
 import 'core/theme/app_theme.dart';
-import 'features/security/activation_gate.dart';
 import 'features/security/app_lock_gate.dart';
 import 'features/settings/settings_provider.dart';
-import 'features/subscription/subscription_gate.dart';
 import 'services/memory_housekeeping.dart';
 import 'services/notification_service.dart';
 
@@ -98,11 +96,8 @@ class _MudhakkaratiAppState extends State<MudhakkaratiApp>
               child: child!,
             );
           },
-          home: kOpenBuild
-              ? const AppLockGate() // مفتوح: بلا اشتراك ولا تفعيل
-              : kStoreBilling
-                  ? const SubscriptionGate(child: AppLockGate())
-                  : const ActivationGate(child: AppLockGate()),
+          // لا بوابة تفعيل ولا اشتراك: قفل التطبيق فقط.
+          home: const AppLockGate(),
         );
       },
     );

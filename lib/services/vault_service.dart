@@ -36,6 +36,22 @@ class VaultService {
     }
   }
 
+  /// مفتاح الخزنة بصيغة Base64 لإدخاله في النسخة الاحتياطية المشفّرة،
+  /// كي تُفكّ كلمات المرور بعد الاستعادة على تثبيت آخر. بدونه ترجع
+  /// كلمات المرور فارغة لأن مفتاح التثبيت الجديد مختلف.
+  Future<String> exportKeyBase64() async {
+    await ensureKey();
+    return base64Encode(_key!);
+  }
+
+  /// يستعيد مفتاح الخزنة من نسخة احتياطية ويخزّنه آمنًا ويحمّله في الذاكرة.
+  Future<void> importKeyBase64(String b64) async {
+    final bytes = base64Decode(b64.trim());
+    if (bytes.length != 32) return;
+    await _storage.write(key: _kMasterKey, value: base64Encode(bytes));
+    _key = bytes;
+  }
+
   /// يشفّر نصًّا (يجب استدعاء [ensureKey] أولًا).
   String encrypt(String plain) {
     if (_key == null || plain.isEmpty) return '';

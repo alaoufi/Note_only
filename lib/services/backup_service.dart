@@ -23,6 +23,7 @@ import '../data/repositories/reminder_repository.dart';
 import 'backup_manifest.dart';
 import 'encryption_service.dart';
 import 'file_service.dart';
+import 'vault_service.dart';
 
 export 'backup_manifest.dart' show BackupManifest;
 
@@ -675,6 +676,10 @@ class BackupService {
     final key = await DbKeyManager.instance.getOrCreateKey();
     final keyBytes = utf8.encode(key);
     archive.addFile(ArchiveFile('dbkey.txt', keyBytes.length, keyBytes));
+    // مفتاح خزنة كلمات المرور داخل الأرشيف المشفّر بكلمة مرور النسخة،
+    // وإلا رجعت كلمات المرور فارغة بعد الاستعادة على تثبيت آخر.
+    final vaultKey = utf8.encode(await VaultService.instance.exportKeyBase64());
+    archive.addFile(ArchiveFile('vaultkey.txt', vaultKey.length, vaultKey));
     final attDir = await FileService.instance.attachmentsDir();
     if (await attDir.exists()) {
       for (final entity in attDir.listSync()) {
@@ -836,6 +841,7 @@ class BackupService {
     }
 
     String? restoredKey;
+    String? restoredVaultKey;
     for (final file in archive) {
       if (!file.isFile) continue;
       final data = file.content as List<int>;
@@ -843,6 +849,8 @@ class BackupService {
         await File(dbPath).writeAsBytes(data, flush: true);
       } else if (file.name == 'dbkey.txt') {
         restoredKey = utf8.decode(data);
+      } else if (file.name == 'vaultkey.txt') {
+        restoredVaultKey = utf8.decode(data);
       } else if (file.name.startsWith('attachments/')) {
         final dest = p.join(attDir.path, p.basename(file.name));
         await File(dest).writeAsBytes(data, flush: true);
@@ -857,6 +865,12 @@ class BackupService {
     } else {
       // نسخة قديمة (غير مشفّرة): أعد الترحيل لتشفيرها بمفتاح هذا الجهاز.
       await DbKeyManager.instance.clearMigrated();
+    }
+
+    // مفتاح خزنة كلمات المرور يطابق القاعدة المستعادة (النسخ القديمة بلا
+    // مفتاح: تبقى كلماتها المشفّرة محفوظة كما هي ولا تُمسح عند الحفظ).
+    if (restoredVaultKey != null && restoredVaultKey.isNotEmpty) {
+      await VaultService.instance.importKeyBase64(restoredVaultKey);
     }
 
     // إعادة فتح قاعدة البيانات بالبيانات المستعادة.
