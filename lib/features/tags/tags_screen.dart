@@ -16,6 +16,7 @@ class TagsScreen extends StatefulWidget {
 
 class _TagsScreenState extends State<TagsScreen> {
   List<({String name, int color})> _tags = [];
+  Map<String, int> _counts = {};
   bool _loading = true;
 
   @override
@@ -25,10 +26,13 @@ class _TagsScreenState extends State<TagsScreen> {
   }
 
   Future<void> _load() async {
-    final tags = await context.read<NotesProvider>().allTagsWithColors();
+    final provider = context.read<NotesProvider>();
+    final tags = await provider.allTagsWithColors();
+    final counts = await provider.tagCounts();
     if (mounted) {
       setState(() {
         _tags = tags;
+        _counts = counts;
         _loading = false;
       });
     }
@@ -186,7 +190,7 @@ class _TagsScreenState extends State<TagsScreen> {
                                       const Icon(Icons.tag,
                                           size: 18, color: Colors.white),
                                       const SizedBox(width: 6),
-                                      Text(t.name,
+                                      Text('${t.name}  ${_counts[t.name] ?? 0}',
                                           style: const TextStyle(
                                               color: Colors.white,
                                               fontWeight: FontWeight.bold)),

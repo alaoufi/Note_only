@@ -13,6 +13,13 @@ class NoteRepository {
   final AppDatabase _appDb;
   NoteRepository(this._appDb);
 
+  /// تعريف «الظاهرة في الكل» الواحد الذي تستخدمه القائمة وكل العدّادات
+  /// (الرئيسية/التصنيفات/الوسوم) حتى يطابق عدد كل فلتر قائمته دائمًا.
+  /// القيم الحرفية هي NoteType.password/treatment.dbValue.
+  static const String visibleCondition =
+      "is_deleted = 0 AND is_archived = 0 AND is_locked = 0 "
+      "AND type NOT IN ('password', 'treatment')";
+
   Future<Database> get _db async => _appDb.database;
 
   // ---------------------------------------------------------------------------
@@ -490,9 +497,7 @@ class NoteRepository {
     // في القائمة العامّة (لها أقسامها الخاصّة في ⋮).
     final rows = await db.rawQuery(
         'SELECT category_id, COUNT(*) AS c FROM notes '
-        'WHERE is_deleted = 0 AND is_archived = 0 AND is_locked = 0 '
-        'AND type NOT IN (?, ?) GROUP BY category_id',
-        [NoteType.password.dbValue, NoteType.treatment.dbValue]);
+        'WHERE $visibleCondition GROUP BY category_id');
     final map = <int, int>{};
     var total = 0;
     for (final r in rows) {
@@ -529,6 +534,21 @@ class NoteRepository {
               color: (e['color'] as int?) ?? 0,
             ))
         .toList();
+  }
+
+  /// عدد الملاحظات الظاهرة لكل وسم — بنفس تعريف قائمة فلتر الوسم
+  /// (getNotes بالوسم يستبعد المؤرشفة/المقفلة/كلمات المرور/العلاجات).
+  Future<Map<String, int>> tagCounts() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+        'SELECT t.name AS name, COUNT(DISTINCT n.id) AS c FROM tags t '
+        'JOIN note_tags nt ON nt.tag_id = t.id '
+        'JOIN notes n ON n.id = nt.note_id '
+        'WHERE n.is_deleted = 0 AND n.is_archived = 0 AND n.is_locked = 0 '
+        "AND n.type NOT IN ('password', 'treatment') GROUP BY t.name");
+    return {
+      for (final r in rows) r['name'] as String: (r['c'] as int?) ?? 0
+    };
   }
 
   /// يضبط لون وسم (بالاسم). 0 يعيده إلى اللون التلقائيّ.
@@ -569,7 +589,7 @@ class NoteRepository {
   Future<int> countByCategory(int categoryId) async {
     final db = await _db;
     final r = await db.rawQuery(
-      'SELECT COUNT(*) c FROM notes WHERE category_id = ? AND is_deleted = 0 AND is_archived = 0',
+      'SELECT COUNT(*) c FROM notes WHERE category_id = ? AND $visibleCondition',
       [categoryId],
     );
     return Sqflite.firstIntValue(r) ?? 0;

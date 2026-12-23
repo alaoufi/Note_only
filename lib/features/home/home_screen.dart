@@ -623,6 +623,18 @@ class _HomeScreenState extends State<HomeScreen> {
                       ? _selectionBar(context, s, provider)
                       : _header(context, s, settings, provider)),
               SliverToBoxAdapter(child: _syncBanner(context)),
+              if (!provider.loading &&
+                  !provider.dbError &&
+                  (provider.search.trim().isNotEmpty ||
+                      provider.hasAdvancedFilter ||
+                      provider.filterTag != null))
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                    child: Text('النتائج المعروضة: ${provider.items.length}',
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ),
+                ),
               if (_showBackupReminder)
                 SliverToBoxAdapter(child: _backupReminderBanner(context)),
               if (provider.loading)
