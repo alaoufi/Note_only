@@ -32,8 +32,12 @@ class AppDrawer extends StatelessWidget {
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
-            DrawerHeader(
-              // ترويسة بتدرّج من درجات لون الهوية (اللوقو) — عمق أنيق موحّد.
+            // ترويسة بارتفاع تلقائي (لا DrawerHeader ثابت الارتفاع) حتى لا
+            // يفيض المحتوى أو يُقصّ الإصدار مع الخطوط الكبيرة.
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+              margin: const EdgeInsets.only(bottom: 8),
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topRight,
@@ -49,7 +53,7 @@ class AppDrawer extends StatelessWidget {
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   // الشعار + زرّ رجوع/إغلاق واضح للقائمة الجانبية (نفس الصفّ).
                   Row(
