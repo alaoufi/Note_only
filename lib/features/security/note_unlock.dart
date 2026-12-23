@@ -6,19 +6,24 @@ import 'pin_entry.dart';
 
 /// يطلب من المستخدم فتح القفل (بصمة ثم رقم سري) لعرض ملاحظة مقفلة.
 /// يعيد true عند النجاح.
+/// قرار بوابة كلمات المرور والخاصة: لا فتح إلا بنجاح البصمة/رمز الجهاز
+/// أو الرقم السري. الإلغاء والفشل يبقيان القسم مقفلًا.
+bool sensitiveGateAllows({required bool biometricOk, required bool pinOk}) =>
+    biometricOk || pinOk;
+
 Future<bool> ensureUnlocked(BuildContext context) async {
   final sec = SecurityService.instance;
 
-  // إن لم يكن هناك قفل أصلًا (لا رقم سري)، نطلب من المستخدم تفعيله من الإعدادات.
-  if (!await sec.hasPin()) {
+  // بوابة بصمة دائمًا عند دخول كلمات المرور والخاصة، مع بديل رمز الجهاز
+  // (biometricOnly: false). لا تُفتح بلا حماية ولو لم يُضبط رقم سري.
+  final biometricOk =
+      await sec.authenticateBiometric('افتح بالبصمة أو رمز الجهاز');
+  if (sensitiveGateAllows(biometricOk: biometricOk, pinOk: false)) {
     return true;
   }
 
-  // جرّب البصمة أولًا إن كانت متاحة.
-  if (await sec.isBiometricEnabled() && await sec.canUseBiometrics()) {
-    final ok = await sec.authenticateBiometric('افتح الملاحظة المقفلة');
-    if (ok) return true;
-  }
+  // بديل أخير: الرقم السري إن كان مضبوطًا. إلغاؤه أو فشله = يبقى مقفلًا.
+  if (!await sec.hasPin()) return false;
 
   if (!context.mounted) return false;
 
