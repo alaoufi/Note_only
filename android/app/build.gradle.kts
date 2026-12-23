@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 import java.io.FileInputStream
 
@@ -30,7 +31,7 @@ if (hasKeystore) {
 // يُحفظ المفتاح Base64 نصيًا (trial-signing.jks.b64) ويُفك هنا وقت البناء.
 val trialKeystoreFile = file("trial-signing.jks") // بجانب المشروع لا في build حتى لا يُحذف بالتنظيف
 trialKeystoreFile.writeBytes(
-    java.util.Base64.getMimeDecoder().decode(file("trial-signing.jks.b64").readText())
+    Base64.getMimeDecoder().decode(file("trial-signing.jks.b64").readText())
 )
 
 android {
