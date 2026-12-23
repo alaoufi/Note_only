@@ -8,6 +8,7 @@ import '../features/cleanup/cleanup_screen.dart';
 import '../features/help/legal_screen.dart';
 import '../features/help/user_guide_screen.dart';
 import '../features/security/security_settings_screen.dart';
+import '../features/selftest/live_test_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/trash/archive_screen.dart';
 import '../features/trash/trash_screen.dart';
@@ -146,6 +147,8 @@ class AppDrawer extends StatelessWidget {
                   () => go(const TrashScreen())),
               _tile(context, Icons.cleaning_services_outlined, s.t('cleanup'),
                   () => go(const CleanupScreen())),
+              _tile(context, Icons.fact_check_outlined, 'الاختبار الحي',
+                  () => go(const LiveTestScreen())),
             ]),
             const Divider(),
             _tile(context, Icons.settings_outlined, s.t('settings'),

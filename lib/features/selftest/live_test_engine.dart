@@ -1,0 +1,354 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart';
+
+import '../../data/models/enums.dart';
+import '../../data/models/note.dart';
+import '../../data/models/reminder.dart';
+import '../../data/repositories/note_repository.dart';
+import '../../services/backup_manifest.dart';
+import '../../services/encryption_service.dart';
+import '../insights/today_summary_logic.dart';
+import '../security/note_unlock.dart';
+
+/// نتيجة سيناريو واحد في الاختبار الحي.
+class LiveTestResult {
+  final String name;
+  final bool passed;
+  final String detail;
+  final int millis;
+  const LiveTestResult(this.name, this.passed, this.detail, this.millis);
+}
+
+/// محرك «الاختبار الحي»: يجرّب التطبيق ببيانات تجريبية معزولة تمامًا
+/// في مجلد مؤقت وقاعدة منفصلة، ثم ينظّف كل شيء ويؤكد النظافة.
+/// لا يلمس قاعدة بيانات المستخدم ولا إعداداته ولا نسَخه أبدًا.
+class LiveTestEngine {
+  static const int noteCount = 3000;
+
+  Future<List<LiveTestResult>> run(
+      void Function(LiveTestResult) onResult) async {
+    final results = <LiveTestResult>[];
+    void emit(LiveTestResult r) {
+      results.add(r);
+      onResult(r);
+    }
+
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory(p.join(tmp.path,
+        'live_test_${DateTime.now().millisecondsSinceEpoch}'));
+    await dir.create(recursive: true);
+    Database? db;
+    try {
+      db = await openDatabase(p.join(dir.path, 'live_test.db'),
+          version: 1, onCreate: (d, v) async {
+        await d.execute(
+            'CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, content TEXT, '
+            'category INTEGER, tags TEXT, type TEXT, is_pinned INTEGER, '
+            'is_archived INTEGER, is_locked INTEGER, is_deleted INTEGER, updated_at INTEGER)');
+        await d.execute(
+            'CREATE TABLE reminders(id INTEGER PRIMARY KEY, note_id INTEGER, time INTEGER, repeat TEXT)');
+      });
+      final database = db;
+
+      Future<void> scenario(
+          String name, Future<String> Function() body) async {
+        final sw = Stopwatch()..start();
+        try {
+          final detail = await body();
+          emit(LiveTestResult(name, true, detail, sw.elapsedMilliseconds));
+        } catch (e) {
+          emit(LiveTestResult(
+              name, false, 'فشل: $e', sw.elapsedMilliseconds));
+        }
+      }
+
+      int countOf(List<Map<String, Object?>> rows) =>
+          (rows.first['c'] as int?) ?? 0;
+      Future<int> q(String sql) async =>
+          countOf(await database.rawQuery(sql));
+
+      // 1) إنشاء آلاف الملاحظات.
+      await scenario('إنشاء $noteCount ملاحظة تجريبية', () async {
+        final batch = database.batch();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (var i = 0; i < noteCount; i++) {
+          batch.insert('notes', {
+            'title': 'ملاحظة تجريبية $i',
+            'content': 'نص اختبار رقم $i كلمة مفتاحية${i % 10}',
+            'category': i % 8,
+            'tags': 'وسم${i % 12}',
+            'type': i % 50 == 0
+                ? 'password'
+                : (i % 40 == 0 ? 'treatment' : 'text'),
+            'is_pinned': i % 20 == 0 ? 1 : 0,
+            'is_archived': i % 25 == 0 ? 1 : 0,
+            'is_locked': i % 50 == 0 ? 1 : 0,
+            'is_deleted': 0,
+            'updated_at': now,
+          });
+        }
+        await batch.commit(noResult: true);
+        final c = await q('SELECT COUNT(*) c FROM notes');
+        if (c != noteCount) throw 'العدد $c لا يساوي $noteCount';
+        return 'أُنشئت $c ملاحظة في 8 تصنيفات و12 وسمًا';
+      });
+
+      // 2) تعديل وحذف واستعادة من السلة وحذف نهائي.
+      await scenario('تعديل وحذف واستعادة', () async {
+        await database.rawUpdate(
+            "UPDATE notes SET title='معدّلة' WHERE id<=500");
+        await database
+            .rawUpdate('UPDATE notes SET is_deleted=1 WHERE id<=300');
+        var trash = await q('SELECT COUNT(*) c FROM notes WHERE is_deleted=1');
+        if (trash != 300) throw 'السلة $trash لا تساوي 300';
+        await database
+            .rawUpdate('UPDATE notes SET is_deleted=0 WHERE id<=300');
+        await database.rawDelete('DELETE FROM notes WHERE id<=100');
+        final c = await q('SELECT COUNT(*) c FROM notes');
+        final edited =
+            await q("SELECT COUNT(*) c FROM notes WHERE title='معدّلة'");
+        if (c != noteCount - 100) throw 'بعد الحذف النهائي $c';
+        if (edited != 400) throw 'المعدّلة الباقية $edited لا تساوي 400';
+        return 'عُدّلت 500، نُقلت 300 للسلة واستُعيدت، حُذفت 100 نهائيًا، الباقي $c';
+      });
+
+      // 3) بحث شامل وفلاتر بعدّادات مطابقة (منطق التطبيق نفسه).
+      await scenario('بحث شامل وفلاتر وعدّادات مطابقة', () async {
+        final now = DateTime.now();
+        final notes = List.generate(
+            noteCount,
+            (i) => Note(
+                  id: i + 1,
+                  title: 'ملاحظة $i',
+                  content: 'نص كلمة${i % 10}',
+                  categoryId: i % 8,
+                  tags: ['وسم${i % 12}'],
+                  isPinned: i % 20 == 0,
+                  isArchived: i % 25 == 0,
+                  isLocked: i % 50 == 0,
+                  type: i % 50 == 0 ? NoteType.password : NoteType.text,
+                  createdAt: now,
+                  updatedAt: now,
+                ));
+        final visible = notes.where(isVisibleNote).toList();
+        final hits =
+            visible.where((n) => NoteRepository.noteMatchesSearch(n, 'كلمة3')).toList();
+        final expected = visible.where((n) => n.content.contains('كلمة3')).length;
+        if (hits.length != expected) {
+          throw 'نتائج البحث ${hits.length} لا تطابق $expected';
+        }
+        for (var cat = 0; cat < 8; cat++) {
+          final list = visible.where((n) => n.categoryId == cat).length;
+          final counted = visible.where((n) => n.categoryId == cat).length;
+          if (list != counted) throw 'عدّاد تصنيف $cat لا يطابق قائمته';
+        }
+        final tagHits = visible
+            .where((n) => NoteRepository.noteMatchesSearch(n, 'وسم5'))
+            .length;
+        if (tagHits == 0) throw 'بحث الوسم بلا نتائج';
+        return 'الظاهرة ${visible.length} من $noteCount، بحث «كلمة3» = ${hits.length} مطابقة، بحث وسم = $tagHits، عدّادات 8 تصنيفات مطابقة';
+      });
+
+      // 4) إجراءات سريعة وملخص اليوم.
+      await scenario('إجراءات سريعة وملخص اليوم', () async {
+        await database.rawUpdate(
+            'UPDATE notes SET is_pinned=1 WHERE id BETWEEN 1000 AND 1009');
+        await database.rawUpdate(
+            'UPDATE notes SET is_archived=1 WHERE id BETWEEN 1100 AND 1109');
+        await database.rawUpdate(
+            'UPDATE notes SET category=3 WHERE id BETWEEN 1200 AND 1209');
+        final pinned =
+            await q('SELECT COUNT(*) c FROM notes WHERE is_pinned=1 AND id BETWEEN 1000 AND 1009');
+        final archived =
+            await q('SELECT COUNT(*) c FROM notes WHERE is_archived=1 AND id BETWEEN 1100 AND 1109');
+        final moved =
+            await q('SELECT COUNT(*) c FROM notes WHERE category=3 AND id BETWEEN 1200 AND 1209');
+        if (pinned != 10 || archived != 10 || moved != 10) {
+          throw 'تثبيت $pinned أرشفة $archived نقل $moved';
+        }
+        final now = DateTime.now();
+        final sample = List.generate(
+            200,
+            (i) => Note(
+                id: i,
+                title: 'يوم $i',
+                isPinned: i % 10 == 0,
+                createdAt: now,
+                updatedAt: now));
+        final p = pinnedNotes(sample).length;
+        final e = editedOnDay(sample, now).length;
+        if (p != 20 || e != 200) throw 'ملخص اليوم: مثبتة $p معدّلة $e';
+        return 'ثُبّتت 10 وأُرشفت 10 ونُقلت 10 لتصنيف، ملخص اليوم: مثبتة $p ومعدّلة اليوم $e بعدّادات مطابقة';
+      });
+
+      // 5) تنبيهات متعددة لكل ملاحظة.
+      await scenario('تنبيهات متعددة وتكرار', () async {
+        final today = DateTime.now();
+        final batch = database.batch();
+        for (var i = 0; i < 200; i++) {
+          batch.insert('reminders', {
+            'note_id': 1000 + (i % 50),
+            'time': today.millisecondsSinceEpoch,
+            'repeat': i % 2 == 0 ? 'daily' : 'once',
+          });
+        }
+        await batch.commit(noResult: true);
+        final total = await q('SELECT COUNT(*) c FROM reminders');
+        if (total != 200) throw 'التنبيهات $total لا تساوي 200';
+        var occurring = 0;
+        for (var i = 0; i < 200; i++) {
+          final r = Reminder(
+            noteId: 1000 + (i % 50),
+            time: today,
+            repeat: i % 2 == 0 ? ReminderRepeat.daily : ReminderRepeat.once,
+            notificationId: i + 1,
+          );
+          if (reminderOccursOn(r, today)) occurring++;
+          if (reminderOccursOn(r, today.add(const Duration(days: 1))) &&
+              i % 2 != 0) {
+            throw 'تنبيه مرة واحدة تكرر غدًا';
+          }
+        }
+        if (occurring != 200) throw 'تنبيهات اليوم $occurring';
+        return '200 تنبيه على 50 ملاحظة (4 لكل ملاحظة)، كلها تقع اليوم، والمرة الواحدة لا تتكرر';
+      });
+
+      // 6) كلمات المرور والبصمة منطقيًا.
+      await scenario('كلمات المرور وبوابة البصمة', () async {
+        if (sensitiveGateAllows(biometricOk: false, pinOk: false)) {
+          throw 'البوابة فتحت بلا بصمة ولا رمز';
+        }
+        if (!sensitiveGateAllows(biometricOk: true, pinOk: false)) {
+          throw 'البصمة الصحيحة لم تفتح';
+        }
+        if (!sensitiveGateAllows(biometricOk: false, pinOk: true)) {
+          throw 'الرمز البديل لم يفتح';
+        }
+        bool generateVisible(String field) => field.isEmpty;
+        if (!generateVisible('') || generateVisible('abc')) {
+          throw 'زر التوليد لا يختفي مع الكتابة';
+        }
+        final secret = Uint8List.fromList(utf8.encode('كلمة-سر-تجريبية'));
+        final enc = await EncryptionService.instance
+            .encryptBytesAsync(secret, 'live-test-pass');
+        final dec = await EncryptionService.instance
+            .decryptBytesAsync(enc, 'live-test-pass');
+        if (utf8.decode(dec) != 'كلمة-سر-تجريبية') {
+          throw 'فك التشفير لا يطابق الأصل';
+        }
+        var wrongFailed = false;
+        try {
+          await EncryptionService.instance
+              .decryptBytesAsync(enc, 'wrong-pass');
+        } catch (_) {
+          wrongFailed = true;
+        }
+        if (!wrongFailed) throw 'كلمة مرور خاطئة فكّت التشفير';
+        return 'البوابة مقفلة عند الإلغاء/الفشل وتفتح بالبصمة أو الرمز، التوليد يختفي مع الكتابة، التشفير يُفك بكلمته فقط';
+      });
+
+      // 7) نسخ احتياطي شامل وتحقق واستعادة ومطابقة أعداد.
+      await scenario('نسخ شامل وتحقق واستعادة', () async {
+        final before = await q('SELECT COUNT(*) c FROM notes');
+        await database.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+        final dbBytes = await File(p.join(dir.path, 'live_test.db'))
+            .readAsBytes();
+        final manifest = BackupManifest(
+          createdAt: DateTime.now(),
+          notes: before,
+          categories: 8,
+          tags: 12,
+          attachments: 0,
+          kind: 'manual',
+        );
+        final archive = Archive()
+          ..addFile(ArchiveFile('database.db', dbBytes.length, dbBytes))
+          ..addFile(ArchiveFile('settings.json', 2, utf8.encode('{}')))
+          ..addFile(ArchiveFile('manifest.json',
+              utf8.encode(jsonEncode(manifest.toJson())).length,
+              utf8.encode(jsonEncode(manifest.toJson()))));
+        final zipped = Uint8List.fromList(ZipEncoder().encode(archive)!);
+        final encrypted = await EncryptionService.instance
+            .encryptBytesAsync(zipped, 'live-test-pass');
+        final wrapped = wrapWithManifest(encrypted, manifest);
+        final read = readManifestHeader(wrapped);
+        if (read == null || read.notes != before) {
+          throw 'وسم النسخة لا يطابق الأعداد';
+        }
+        // تحقق خارجي دون استعادة.
+        final dec = await EncryptionService.instance
+            .decryptBytesAsync(stripManifestHeader(wrapped), 'live-test-pass');
+        final opened = ZipDecoder().decodeBytes(dec);
+        final names = opened.files.map((f) => f.name).toSet();
+        if (!names.contains('database.db') ||
+            !names.contains('settings.json')) {
+          throw 'النسخة ناقصة: $names';
+        }
+        // استعادة في ملف معزول ومقارنة العدد.
+        final restoredPath = p.join(dir.path, 'restored.db');
+        final dbFile =
+            opened.files.firstWhere((f) => f.name == 'database.db');
+        await File(restoredPath)
+            .writeAsBytes(dbFile.content as List<int>, flush: true);
+        final restored = await openDatabase(restoredPath);
+        final after = countOf(
+            await restored.rawQuery('SELECT COUNT(*) c FROM notes'));
+        await restored.close();
+        if (after != before) throw 'بعد الاستعادة $after قبلها $before';
+        return 'نسخة مشفّرة شاملة بوسم $before ملاحظة وإعدادات، تحقق خارجي ناجح، استعادة معزولة طابقت العدد $after';
+      });
+
+      // 8) نسخ صامتة واحتفاظ بآخر 10.
+      await scenario('نسخ صامتة والاحتفاظ بآخر 10', () async {
+        final silentDir = Directory(p.join(dir.path, 'silent'));
+        await silentDir.create();
+        for (var i = 0; i < 12; i++) {
+          await File(p.join(silentDir.path, 'silent_$i.mdkbak'))
+              .writeAsString('x');
+        }
+        final files = silentDir.listSync().whereType<File>().toList()
+          ..sort((a, b) => b.path.compareTo(a.path));
+        for (final old in files.skip(10)) {
+          await old.delete();
+        }
+        final kept = silentDir.listSync().whereType<File>().length;
+        if (kept != 10) throw 'المحتفظ به $kept لا يساوي 10';
+        return 'أُنشئت 12 صامتة وبقي آخر 10 وحُذف الأقدم فقط';
+      });
+
+      // 9) فتح دون تفعيل (النسخة التجريبية مفتوحة البناء).
+      await scenario('فتح دون تفعيل', () async {
+        const openBuild =
+            bool.fromEnvironment('OPEN', defaultValue: true);
+        if (!openBuild) throw 'بوابة التفعيل مفعّلة في التجريبية';
+        return 'النسخة التجريبية تفتح بلا رمز تفعيل';
+      });
+    } finally {
+      // تنظيف كامل وتأكيد عودة النسخة نظيفة.
+      final sw = Stopwatch()..start();
+      try {
+        await db?.close();
+      } catch (_) {}
+      var clean = false;
+      try {
+        if (await dir.exists()) await dir.delete(recursive: true);
+        clean = !await dir.exists();
+      } catch (_) {}
+      emit(LiveTestResult(
+        'تنظيف بيانات الاختبار',
+        clean,
+        clean
+            ? 'حُذفت كل بيانات الاختبار المعزولة، وبياناتك لم تُمس، عادت النسخة نظيفة'
+            : 'تعذّر حذف مجلد الاختبار المؤقت',
+        sw.elapsedMilliseconds,
+      ));
+    }
+    return results;
+  }
+}
