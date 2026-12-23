@@ -61,6 +61,7 @@ class BackupManifest {
 
   String get kindLabel => switch (kind) {
         'auto' => 'تلقائية',
+        'silent' => 'تلقائية صامتة (بعد تعديل)',
         'pre-restore' => 'قبل الاستعادة',
         'share' => 'مشاركة سحابية',
         _ => 'يدوية',

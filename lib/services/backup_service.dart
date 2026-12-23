@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -21,6 +22,7 @@ import '../data/repositories/category_repository.dart';
 import '../data/repositories/note_repository.dart';
 import '../data/repositories/reminder_repository.dart';
 import 'backup_manifest.dart';
+import 'backup_settings.dart';
 import 'data_health.dart';
 import 'encryption_service.dart';
 import 'file_service.dart';
@@ -28,6 +30,7 @@ import 'vault_service.dart';
 
 export 'backup_manifest.dart' show BackupManifest;
 export 'data_health.dart' show DataHealth, BackupFreshness, backupFreshness;
+export 'backup_settings.dart' show sanitizeBackupFileName;
 
 /// نتيجة عملية النسخ الاحتياطي.
 class BackupResult {
@@ -305,6 +308,73 @@ class BackupService {
     await runAutoBackup();
   }
 
+  // ===== نسخة صامتة بعد أي تعديل (مواصفة المستخدم) =====
+  Timer? _silentTimer;
+  bool _silentRunning = false;
+
+  /// يجدول نسخة صامتة بعد مهلة قصيرة من آخر تعديل (تجميع التعديلات
+  /// المتتالية في نسخة واحدة) — دون أي حوارات. تظهر في تبويب النسخ
+  /// بتاريخها ووسمها وأعدادها، ويُحتفظ بآخر 10 صامتة فقط.
+  void scheduleSilentBackup() {
+    _silentTimer?.cancel();
+    _silentTimer = Timer(const Duration(seconds: 20), () {
+      runSilentBackup();
+    });
+  }
+
+  Future<BackupResult> runSilentBackup() async {
+    if (_silentRunning) {
+      return const BackupResult(false, 'نسخة صامتة جارية');
+    }
+    _silentRunning = true;
+    try {
+      final db = await AppDatabase.instance.database;
+      final rows = await db
+          .rawQuery('SELECT COUNT(*) AS c FROM notes WHERE is_deleted = 0');
+      if (((rows.first['c'] as int?) ?? 0) == 0) {
+        return const BackupResult(false, 'لا ملاحظات — تُخطّي الصامتة');
+      }
+      if (!await hasAutoBackupPassword()) {
+        final rnd = Random.secure();
+        await setAutoBackupPassword(
+            List.generate(24, (_) => rnd.nextInt(36).toRadixString(36))
+                .join());
+      }
+      final pwd = await _secure.read(key: _kAutoPwd);
+      if (pwd == null || pwd.isEmpty) {
+        return const BackupResult(false, 'لا كلمة مرور للنسخ التلقائي');
+      }
+      final encrypted = await _buildEncrypted(pwd, kind: 'silent');
+      if (!await _verifyEncrypted(encrypted, pwd)) {
+        return const BackupResult(false, 'فشل التحقق من النسخة الصامتة');
+      }
+      final dir = await autoBackupDir();
+      final stamp =
+          DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
+      final file = File(p.join(dir.path, 'silent_$stamp.$_ext'));
+      await file.writeAsBytes(encrypted, flush: true);
+      await _stamp(_kLastAuto);
+      // الاحتفاظ بآخر 10 صامتة وحذف الأقدم (الصامتة فقط، لا غيرها).
+      final silent = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => p.basename(f.path).startsWith('silent_'))
+          .toList()
+        ..sort((a, b) =>
+            b.statSync().modified.compareTo(a.statSync().modified));
+      for (final old in silent.skip(kSilentBackupKeep)) {
+        try {
+          await old.delete();
+        } catch (_) {}
+      }
+      return BackupResult(true, 'تمت النسخة الصامتة', filePath: file.path);
+    } catch (e) {
+      return BackupResult(false, 'فشلت النسخة الصامتة: $e');
+    } finally {
+      _silentRunning = false;
+    }
+  }
+
   /// استعادة من نسخة تلقائية محدّدة (مسار داخلي) بكلمة مرور النسخ التلقائي.
   Future<BackupResult> restoreAutoBackup(File file) async {
     try {
@@ -580,7 +650,8 @@ class BackupService {
   }
 
   /// إنشاء نسخة احتياطية مشفّرة وحفظها عبر منتقي الملفات.
-  Future<BackupResult> exportBackup(String password) async {
+  Future<BackupResult> exportBackup(String password,
+      {String? fileName}) async {
     try {
       final encrypted = await _buildEncrypted(password, kind: 'manual');
 
@@ -590,15 +661,16 @@ class BackupService {
       }
 
       final stamp = DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now());
-      final fileName = 'Mulahazat_$stamp.$_ext';
+      final name = sanitizeBackupFileName(
+          fileName ?? '', 'Mulahazat_$stamp');
 
       final tmpDir = await getTemporaryDirectory();
-      final tmpPath = p.join(tmpDir.path, fileName);
+      final tmpPath = p.join(tmpDir.path, name);
       await File(tmpPath).writeAsBytes(encrypted, flush: true);
 
       final savedPath = await FilePicker.platform.saveFile(
-        dialogTitle: 'حفظ النسخة الاحتياطية',
-        fileName: fileName,
+        dialogTitle: 'حفظ النسخة الاحتياطية (اختر الاسم والمكان)',
+        fileName: name,
         bytes: encrypted,
       );
 
@@ -805,6 +877,25 @@ class BackupService {
         }
       }
     }
+    // الإعدادات وبيانات آمنة لازمة للاستعادة داخل الأرشيف المشفّر:
+    // تفضيلات SharedPreferences (عدا مفاتيح هذا الجهاز) + كلمة مرور
+    // النسخ التلقائي (لاستعادة النسخ الصامتة/التلقائية على تثبيت آخر؛
+    // الأرشيف أصلًا يحوي مفتاحي القاعدة والخزنة ومشفّر بكلمة النسخة).
+    // لا تُضمّن أسرار المزامنة/الذكاء (ليست لازمة لاستعادة البيانات).
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final settings = <String, dynamic>{
+        'prefs': {
+          for (final k in prefs.getKeys())
+            if (isPrefKeyBackedUp(k) &&
+                encodePrefValue(prefs.get(k)) != null)
+              k: encodePrefValue(prefs.get(k)),
+        },
+        'autoBackupPassword': await _secure.read(key: _kAutoPwd),
+      };
+      final sBytes = utf8.encode(jsonEncode(settings));
+      archive.addFile(ArchiveFile('settings.json', sBytes.length, sBytes));
+    } catch (_) {/* الإعدادات لا تُعطّل النسخة */}
     // الوسم الداخلي: داخل الأرشيف المشفّر وترويسة الملف معًا.
     final manifest = await currentManifest(kind: kind);
     final mBytes = utf8.encode(jsonEncode(manifest.toJson()));
@@ -957,6 +1048,7 @@ class BackupService {
 
     String? restoredKey;
     String? restoredVaultKey;
+    Map<String, dynamic>? restoredSettings;
     for (final file in archive) {
       if (!file.isFile) continue;
       final data = file.content as List<int>;
@@ -966,6 +1058,11 @@ class BackupService {
         restoredKey = utf8.decode(data);
       } else if (file.name == 'vaultkey.txt') {
         restoredVaultKey = utf8.decode(data);
+      } else if (file.name == 'settings.json') {
+        try {
+          final decoded = jsonDecode(utf8.decode(data));
+          if (decoded is Map<String, dynamic>) restoredSettings = decoded;
+        } catch (_) {}
       } else if (file.name.startsWith('attachments/')) {
         final dest = p.join(attDir.path, p.basename(file.name));
         await File(dest).writeAsBytes(data, flush: true);
@@ -999,7 +1096,40 @@ class BackupService {
           await AppDatabase.instance.database, attDir.path);
     } catch (_) {/* لا نُفشل الاستعادة بسبب إعادة الربط */}
 
+    // استعادة الإعدادات (إن وُجدت؛ النسخ القديمة بلا settings.json).
+    // بعضها يظهر فورًا وبعضها عند إعادة فتح التطبيق.
+    if (restoredSettings != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final rawPrefs = restoredSettings['prefs'];
+        if (rawPrefs is Map) {
+          for (final e in rawPrefs.entries) {
+            final key = e.key.toString();
+            if (!isPrefKeyBackedUp(key)) continue;
+            final (value, ok) = decodePrefValue(e.value);
+            if (!ok) continue;
+            if (value is bool) {
+              await prefs.setBool(key, value);
+            } else if (value is int) {
+              await prefs.setInt(key, value);
+            } else if (value is double) {
+              await prefs.setDouble(key, value);
+            } else if (value is String) {
+              await prefs.setString(key, value);
+            } else if (value is List<String>) {
+              await prefs.setStringList(key, value);
+            }
+          }
+        }
+        final autoPwd = restoredSettings['autoBackupPassword'];
+        if (autoPwd is String && autoPwd.isNotEmpty) {
+          await setAutoBackupPassword(autoPwd);
+        }
+      } catch (_) {/* لا تُفشل الاستعادة بسبب الإعدادات */}
+    }
+
     await _stamp(_kLastRestore);
-    return const BackupResult(true, 'تمت الاستعادة بنجاح');
+    return const BackupResult(
+        true, 'تمت الاستعادة بنجاح (الإعدادات تكتمل عند إعادة فتح التطبيق)');
   }
 }

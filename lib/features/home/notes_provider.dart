@@ -10,6 +10,7 @@ import '../../data/models/checklist_item.dart';
 import '../../data/models/note.dart';
 import '../../data/repositories/category_repository.dart';
 import '../../data/repositories/note_repository.dart';
+import '../../services/backup_service.dart';
 import '../../services/file_service.dart';
 import '../../services/widget_service.dart';
 
@@ -239,6 +240,8 @@ class NotesProvider extends ChangeNotifier {
     if (checklist != null) {
       await notes.saveChecklist(id, checklist);
     }
+    // نسخة صامتة بعد التعديل (مؤجلة مجمّعة، بلا حوارات).
+    BackupService.instance.scheduleSilentBackup();
     if (reload) await refresh();
     return id;
   }
@@ -304,6 +307,7 @@ class NotesProvider extends ChangeNotifier {
 
   Future<void> moveToTrash(Note note) async {
     await notes.moveToTrash(note.id!);
+    BackupService.instance.scheduleSilentBackup();
     await refresh();
   }
 

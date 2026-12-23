@@ -478,7 +478,9 @@ class _BackupScreenState extends State<BackupScreen> {
     BackupResult r;
     if (isPreRestore && file.path.contains('pre_restore')) {
       r = await bs.undoLastRestore();
-    } else if (manifest?.kind == 'auto' || isPreRestore) {
+    } else if (manifest?.kind == 'auto' ||
+        manifest?.kind == 'silent' ||
+        isPreRestore) {
       // التلقائية وقبل-الاستعادة المؤرخة: كلماتهما داخلية.
       r = isPreRestore
           ? await bs.restoreBackupBytes(bytes, await _dbKey())
@@ -506,10 +508,35 @@ class _BackupScreenState extends State<BackupScreen> {
 
   Future<void> _export() async {
     final s = S.of(context);
+    // اسم قابل للتعديل، والمكان يختاره من منتقي النظام في الخطوة التالية.
+    final nameCtrl = TextEditingController(
+        text:
+            'Mulahazat_${DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now())}');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('اسم ملف النسخة'),
+        content: TextField(
+          controller: nameCtrl,
+          decoration: const InputDecoration(
+              labelText: 'الاسم', helperText: 'ثم تختار مكان الحفظ من النظام'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(s.t('cancel'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, nameCtrl.text),
+              child: const Text('التالي')),
+        ],
+      ),
+    );
+    if (name == null || !mounted) return;
     final pwd = await _askPassword(s.t('export_backup'));
     if (pwd == null || pwd.isEmpty) return;
     setState(() => _busy = true);
-    final result = await BackupService.instance.exportBackup(pwd);
+    final result =
+        await BackupService.instance.exportBackup(pwd, fileName: name);
     setState(() => _busy = false);
     _toast(result.message);
   }
@@ -778,8 +805,8 @@ class _BackupScreenState extends State<BackupScreen> {
                 child: ListTile(
                   leading: const Icon(Icons.cloud_upload_outlined),
                   title: Text(S.of(context).t('bk_share_cloud')),
-                  subtitle: Text(
-                      S.of(context).t('bk_share_desc')),
+                  subtitle: const Text(
+                      'مشاركة ملف النسخة الشاملة عبر نظام المشاركة — اختر سحابة هواوي (يدويًا دون تسجيل داخل التطبيق) أو Google Drive أو أي تطبيق'),
                   onTap: _busy ? null : _shareToCloud,
                 ),
               ),
