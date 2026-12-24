@@ -230,6 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await showModalBottomSheet(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (sheetCtx) {
@@ -253,8 +254,13 @@ class _HomeScreenState extends State<HomeScreen> {
               const Color(0xFFFFA726), () => showTemplatePicker(context)),
           (Icons.today, s.t('qa_today'), const Color(0xFF00897B), _openDaily),
         ];
+        // ارتفاع البطاقة يتبع حجم خط الجهاز لا عرضها، حتى لا يفيض النص
+        // مع الخطوط الكبيرة أو الشاشات الصغيرة.
+        final labelHeight =
+            MediaQuery.textScalerOf(sheetCtx).scale(12) * 1.5 * 2;
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
+            child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -282,13 +288,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisCount: 3,
                   mainAxisSpacing: 12,
                   crossAxisSpacing: 12,
-                  childAspectRatio: 0.95,
+                  mainAxisExtent: 46 + 8 + labelHeight + 20,
                   children: [
                     for (final it in items)
                       _quickCard(sheetCtx, it.$1, it.$2, it.$3, it.$4),
                   ],
                 ),
               ],
+            ),
             ),
           ),
         );

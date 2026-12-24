@@ -74,7 +74,9 @@ Future<void> showTemplatePicker(BuildContext context) async {
                 shrinkWrap: true,
                 mainAxisSpacing: 10,
                 crossAxisSpacing: 10,
-                childAspectRatio: 2.6,
+                mainAxisExtent:
+                    MediaQuery.textScalerOf(sheetContext).scale(14) * 1.5 * 2 +
+                        24,
                 children: [
                   for (final t in kNoteTemplates)
                     _TemplateTile(template: t),

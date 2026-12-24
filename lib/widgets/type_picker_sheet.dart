@@ -9,6 +9,7 @@ Future<NoteType?> showTypePicker(BuildContext context) {
   return showModalBottomSheet<NoteType>(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
     builder: (context) {
       final items = <(NoteType, IconData, String)>[
         (NoteType.text, Icons.notes, s.t('note_text')),
@@ -19,8 +20,11 @@ Future<NoteType?> showTypePicker(BuildContext context) {
         (NoteType.drawing, Icons.brush, s.t('note_drawing')),
         (NoteType.password, Icons.vpn_key, s.t('note_password')),
       ];
+      final labelHeight =
+          MediaQuery.textScalerOf(context).scale(12) * 1.5 * 2;
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -37,11 +41,13 @@ Future<NoteType?> showTypePicker(BuildContext context) {
                 crossAxisCount: 3,
                 mainAxisSpacing: 8,
                 crossAxisSpacing: 8,
+                mainAxisExtent: 30 + 8 + labelHeight + 16,
                 children: items
                     .map((e) => _typeTile(context, e.$1, e.$2, e.$3))
                     .toList(),
               ),
             ],
+          ),
           ),
         ),
       );
@@ -62,7 +68,14 @@ Widget _typeTile(BuildContext context, NoteType type, IconData icon, String labe
         children: [
           Icon(icon, size: 30, color: scheme.primary),
           const SizedBox(height: 8),
-          Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12)),
+          ),
         ],
       ),
     ),
