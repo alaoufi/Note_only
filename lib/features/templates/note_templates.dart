@@ -58,8 +58,15 @@ Future<void> showTemplatePicker(BuildContext context) async {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('القوالب الجاهزة',
-                style: Theme.of(sheetContext).textTheme.titleLarge),
+            Row(children: [
+              IconButton(
+                tooltip: 'رجوع',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => Navigator.pop(sheetContext),
+              ),
+              Text('القوالب الجاهزة',
+                  style: Theme.of(sheetContext).textTheme.titleLarge),
+            ]),
             const SizedBox(height: 12),
             Flexible(
               child: GridView.count(
@@ -121,7 +128,7 @@ class _TemplateTile extends StatelessWidget {
       Note.create(type: NoteType.text, categoryId: provider.inboxId)
           .copyWith(title: t.title, content: t.body),
     );
-    nav.pop(); // إغلاق منتقي القوالب
+    // المحرّر فوق منتقي القوالب: الرجوع يعود للمنتقي.
     await nav.push(
       MaterialPageRoute(builder: (_) => NoteEditorScreen(noteId: id)),
     );

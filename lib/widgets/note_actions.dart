@@ -64,14 +64,13 @@ Future<void> showNoteActions(BuildContext context, Note note,
             ],
             if (onDetails != null) ...[
               tile(Icons.info_outline, 'تفاصيل (العنوان والتاريخ)', () {
-                Navigator.pop(context);
+                // تُفتح فوق القائمة: الرجوع منها يعود لهذه القائمة.
                 onDetails();
               }),
               const Divider(height: 1),
             ],
             if (onStats != null) ...[
               tile(Icons.bar_chart, s.t('stats'), () {
-                Navigator.pop(context);
                 onStats();
               }),
               const Divider(height: 1),
@@ -95,7 +94,6 @@ Future<void> showNoteActions(BuildContext context, Note note,
             // مشاركة، نقل لتصنيف (مع التثبيت أعلاه).
             if (note.id != null)
               tile(Icons.notifications_outlined, 'تنبيه', () async {
-                Navigator.pop(context);
                 await showNoteRemindersSheet(context,
                     noteId: note.id!,
                     noteTitle: note.title,
@@ -115,7 +113,6 @@ Future<void> showNoteActions(BuildContext context, Note note,
             }),
             if (note.id != null)
               tile(Icons.drive_file_move_outline, 'نقل لتصنيف', () async {
-                Navigator.pop(context);
                 final chosen = await showModalBottomSheet<int?>(
                   context: context,
                   showDragHandle: true,
@@ -123,6 +120,15 @@ Future<void> showNoteActions(BuildContext context, Note note,
                     child: ListView(
                       shrinkWrap: true,
                       children: [
+                        ListTile(
+                          leading: IconButton(
+                            tooltip: 'رجوع',
+                            icon: const Icon(Icons.arrow_back),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
+                          title: const Text('نقل لتصنيف',
+                              style: TextStyle(fontWeight: FontWeight.bold)),
+                        ),
                         ListTile(
                           leading: const Icon(Icons.inbox_outlined),
                           title: Text(s.t('no_category')),
@@ -145,9 +151,10 @@ Future<void> showNoteActions(BuildContext context, Note note,
                     ),
                   ),
                 );
-                if (chosen == null) return;
+                if (chosen == null) return; // رجوع: نبقى في قائمة الإجراءات
                 await provider.bulkSetCategory(
                     [note.id!], chosen == -1 ? null : chosen);
+                if (context.mounted) Navigator.pop(context);
               }),
             tile(
               note.isFavorite ? Icons.star : Icons.star_border,
@@ -159,7 +166,6 @@ Future<void> showNoteActions(BuildContext context, Note note,
               color: note.isFavorite ? Colors.amber.shade700 : null,
             ),
             tile(Icons.palette_outlined, s.t('color'), () async {
-              Navigator.pop(context);
               final res = await showColorPicker(context, note.color,
                   currentStyle: note.bgStyle,
                   currentGradient: note.gradient,
@@ -183,6 +189,7 @@ Future<void> showNoteActions(BuildContext context, Note note,
                   ruleOpacity: res.ruleOpacity,
                   ruleLineHeight: res.ruleLineHeight,
                 ));
+                if (context.mounted) Navigator.pop(context);
               }
             }),
             // تثبيت الملاحظة في شريط الإشعارات (إشعار صامت مستمرّ أمام المستخدم).
@@ -219,17 +226,16 @@ Future<void> showNoteActions(BuildContext context, Note note,
               note.isLocked ? Icons.lock_open : Icons.lock_outline,
               note.isLocked ? s.t('unlock') : s.t('lock'),
               () async {
-                Navigator.pop(context);
                 if (!note.isLocked) {
                   // قبل قفل ملاحظة لأول مرة، تأكد من وجود رقم سري.
                   final ok = await ensurePinConfigured(context);
-                  if (!ok) return;
+                  if (!ok) return; // رجوع: نبقى في قائمة الإجراءات
                 }
                 await provider.setLocked(note, !note.isLocked);
+                if (context.mounted) Navigator.pop(context);
               },
             ),
             tile(Icons.link, 'الروابط [[ ]]', () async {
-              Navigator.pop(context);
               await showNoteLinks(context, note);
             }),
             tile(Icons.copy_all, s.t('duplicate'), () async {
@@ -266,7 +272,6 @@ Future<void> showNoteActions(BuildContext context, Note note,
               }
             }),
             tile(Icons.image_outlined, s.t('share_image'), () async {
-              Navigator.pop(context);
               await Navigator.push(
                 context,
                 MaterialPageRoute(

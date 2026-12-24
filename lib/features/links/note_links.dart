@@ -35,7 +35,14 @@ Future<void> showNoteLinks(BuildContext context, Note note) async {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('الروابط', style: Theme.of(sheetCtx).textTheme.titleLarge),
+              Row(children: [
+                IconButton(
+                  tooltip: 'رجوع',
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: () => Navigator.pop(sheetCtx),
+                ),
+                Text('الروابط', style: Theme.of(sheetCtx).textTheme.titleLarge),
+              ]),
               const SizedBox(height: 4),
               Text('اكتب [[اسم الملاحظة]] داخل النص لإنشاء رابط.',
                   style: Theme.of(sheetCtx).textTheme.bodySmall),
@@ -79,9 +86,8 @@ Future<void> showNoteLinks(BuildContext context, Note note) async {
                         overflow: TextOverflow.ellipsis,
                       ),
                       onTap: () {
-                        final nav = Navigator.of(sheetCtx);
-                        nav.pop();
-                        nav.push(MaterialPageRoute(
+                        // المحرّر فوق ورقة الروابط: الرجوع يعود للروابط.
+                        Navigator.of(sheetCtx).push(MaterialPageRoute(
                             builder: (_) => NoteEditorScreen(noteId: n.id)));
                       },
                     )),
@@ -97,7 +103,6 @@ Future<void> showNoteLinks(BuildContext context, Note note) async {
 Future<void> _openLink(BuildContext context, String name) async {
   final nav = Navigator.of(context);
   final provider = context.read<NotesProvider>();
-  nav.pop(); // إغلاق ورقة الروابط
   final existing = await provider.notes.findByTitle(name);
   final id = existing?.id ??
       await provider.saveNote(

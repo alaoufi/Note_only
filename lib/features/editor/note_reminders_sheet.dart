@@ -82,6 +82,11 @@ class _NoteRemindersSheetState extends State<_NoteRemindersSheet> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
+              leading: IconButton(
+                tooltip: 'رجوع',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => Navigator.pop(ctx),
+              ),
               title:
                   Text(title, style: const TextStyle(fontWeight: FontWeight.bold))),
           for (final (value, label) in options)
@@ -152,11 +157,15 @@ class _NoteRemindersSheetState extends State<_NoteRemindersSheet> {
       child: Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const ListTile(
-            leading: Icon(Icons.notifications_active_outlined),
-            title: Text('تنبيهات الملاحظة',
+          ListTile(
+            leading: IconButton(
+              tooltip: 'رجوع',
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => Navigator.pop(context),
+            ),
+            title: const Text('تنبيهات الملاحظة',
                 style: TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('تنبيهات متعددة بتكرار وأهمية — بجانب التذكير البسيط'),
+            subtitle: const Text('تنبيهات متعددة بتكرار وأهمية — بجانب التذكير البسيط'),
           ),
           if (_loading)
             const Padding(

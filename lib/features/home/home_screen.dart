@@ -305,7 +305,8 @@ class _HomeScreenState extends State<HomeScreen> {
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: () {
-        Navigator.pop(sheetCtx);
+        // لا نغلق قائمة الإضافة: ما يُفتح منها يُكدَّس فوقها،
+        // فيرجع سهم الرجوع وزر النظام إليها لا للرئيسية.
         action();
       },
       child: Container(
@@ -426,90 +427,98 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _overflowMenu(BuildContext context, S s, NotesProvider provider) {
-    final settings = context.read<SettingsProvider>();
-    final showInfo = settings.infoPlacement == InfoPlacement.menu;
-    void open(Widget page) => Navigator.push(
-        context, MaterialPageRoute(builder: (_) => page));
-    return PopupMenuButton<String>(
+    // قائمة ⋮ ورقة سفلية لا PopupMenu: ما يُفتح منها (قسم أو فرز)
+    // يُكدَّس فوقها، فيرجع سهم الرجوع وزر النظام إليها لا للرئيسية.
+    return IconButton(
       icon: Icon(Icons.more_vert,
           size: 28, color: Theme.of(context).colorScheme.onSurface),
       tooltip: s.t('more'),
-      onSelected: (v) {
-        switch (v) {
-          case 'info':
-            _openInfo();
-          case 'passwords':
-            _openPasswords();
-          case 'locked':
-            _openLocked();
-          case 'treatment':
-            open(const TreatmentsScreen());
-          case 'privacy':
-            settings.setPrivacyMode(!settings.privacyMode);
-          case 'favorites':
-            open(const FavoritesScreen());
-          case 'tags':
-            open(const TagsScreen());
-          case 'today':
-            open(const TodaySummaryScreen());
-          case 'weekly':
-            open(const WeeklySummaryScreen());
-          case 'sortby':
-            _showSortPicker(context, s, provider);
-        }
-      },
-      itemBuilder: (context) => [
-        // خدمات سريعة (تنقّل سريع لما يُستخدم بين الحين والآخر).
-        PopupMenuItem<String>(
-            enabled: false,
-            child: Text(s.t('quick_services'),
-                style: const TextStyle(fontWeight: FontWeight.bold))),
-        PopupMenuItem<String>(
-            value: 'favorites', child: _menuRow(Icons.star, s.t('favorites'))),
-        PopupMenuItem<String>(
-            value: 'tags', child: _menuRow(Icons.tag, s.t('tags_page'))),
-        PopupMenuItem<String>(
-            value: 'today',
-            child: _menuRow(Icons.today_outlined, 'ملخص اليوم')),
-        PopupMenuItem<String>(
-            value: 'weekly',
-            child: _menuRow(Icons.insights_outlined, s.t('weekly_summary'))),
-        const PopupMenuDivider(),
-        // الأقسام الخاصّة (تُفتح من هنا لتبقى القائمة الرئيسية منظّمة).
-        PopupMenuItem<String>(
-            enabled: false,
-            child: Text('الأقسام',
-                style: const TextStyle(fontWeight: FontWeight.bold))),
-        if (showInfo)
-          PopupMenuItem<String>(
-              value: 'info',
-              child: _menuRow(Icons.menu_book_outlined, s.t('info'))),
-        PopupMenuItem<String>(
-            value: 'passwords',
-            child: _menuRow(Icons.vpn_key_outlined, 'كلمات المرور')),
-        PopupMenuItem<String>(
-            value: 'treatment',
-            child: _menuRow(Icons.medication_outlined, 'العلاج')),
-        PopupMenuItem<String>(
-            value: 'locked',
-            child: _menuRow(Icons.lock_outline, s.t('secret_notes'))),
-        const PopupMenuDivider(),
-        PopupMenuItem<String>(
-          value: 'privacy',
-          child: _menuRow(
-              settings.privacyMode
-                  ? Icons.visibility_off
-                  : Icons.visibility_outlined,
-              settings.privacyMode ? s.t('privacy_off') : s.t('privacy_mode')),
-        ),
-        const PopupMenuDivider(),
-        // «فرز حسب» عنصر واحد يفتح قائمة منسدلة (بدل أربعة خيارات مبعثرة).
-        PopupMenuItem<String>(
-          value: 'sortby',
-          child: _menuRow(Icons.sort,
-              '${s.t('sort_by')}: ${_sortLabel(s, provider.sort)}'),
-        ),
-      ],
+      onPressed: () => _showOverflowSheet(context, s, provider),
+    );
+  }
+
+  Future<void> _showOverflowSheet(
+      BuildContext context, S s, NotesProvider provider) async {
+    final settings = context.read<SettingsProvider>();
+    void open(Widget page) => Navigator.push(
+        context, MaterialPageRoute(builder: (_) => page));
+    await showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheet) {
+          Widget item(IconData icon, String label, VoidCallback onTap) =>
+              ListTile(
+                leading: Icon(icon),
+                title: Text(label,
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                onTap: onTap,
+              );
+          Widget header(String label) => Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: Text(label,
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+              );
+          return SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(children: [
+                    IconButton(
+                      tooltip: 'رجوع',
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: () => Navigator.pop(sheetCtx),
+                    ),
+                    Text(s.t('more'),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 16)),
+                  ]),
+                  header(s.t('quick_services')),
+                  item(Icons.star, s.t('favorites'),
+                      () => open(const FavoritesScreen())),
+                  item(Icons.tag, s.t('tags_page'),
+                      () => open(const TagsScreen())),
+                  item(Icons.today_outlined, 'ملخص اليوم',
+                      () => open(const TodaySummaryScreen())),
+                  item(Icons.insights_outlined, s.t('weekly_summary'),
+                      () => open(const WeeklySummaryScreen())),
+                  const Divider(height: 1),
+                  header('الأقسام'),
+                  if (settings.infoPlacement == InfoPlacement.menu)
+                    item(Icons.menu_book_outlined, s.t('info'), _openInfo),
+                  item(Icons.vpn_key_outlined, 'كلمات المرور', _openPasswords),
+                  item(Icons.medication_outlined, 'العلاج',
+                      () => open(const TreatmentsScreen())),
+                  item(Icons.lock_outline, s.t('secret_notes'), _openLocked),
+                  const Divider(height: 1),
+                  item(
+                      settings.privacyMode
+                          ? Icons.visibility_off
+                          : Icons.visibility_outlined,
+                      settings.privacyMode
+                          ? s.t('privacy_off')
+                          : s.t('privacy_mode'), () {
+                    settings.setPrivacyMode(!settings.privacyMode);
+                    setSheet(() {});
+                  }),
+                  const Divider(height: 1),
+                  // «فرز حسب» يفتح قائمة فوق هذه القائمة: الرجوع منها يعود هنا.
+                  item(Icons.sort,
+                      '${s.t('sort_by')}: ${_sortLabel(s, provider.sort)}',
+                      () async {
+                    await _showSortPicker(sheetCtx, s, provider);
+                    setSheet(() {});
+                  }),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 

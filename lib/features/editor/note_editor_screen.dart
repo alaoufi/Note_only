@@ -393,10 +393,20 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
   Future<void> _onReminderPressed() async {
-    final choice = await showModalBottomSheet<String>(
+    // قائمة التذكير تبقى تحت ما يُفتح منها: الرجوع من الفرعية يعود لها.
+    await showModalBottomSheet<String>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: IconButton(
+              tooltip: 'رجوع',
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+            title: const Text('التذكير',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
           if (_hasActiveReminder) ...[
             ListTile(
               leading:
@@ -413,35 +423,39 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
             title: Text(_hasActiveReminder
                 ? 'تغيير وقت التذكير البسيط'
                 : 'تذكير بسيط (يوم ووقت)'),
-            onTap: () => Navigator.pop(ctx, 'change'),
+            onTap: () async {
+              await _pickReminder();
+              if (ctx.mounted && _hasActiveReminder) Navigator.pop(ctx);
+            },
           ),
           ListTile(
             leading: const Icon(Icons.notifications_active_outlined),
             title: const Text('تنبيهات متعددة احترافية'),
             subtitle: const Text('قائمة تنبيهات بتكرار وأهمية لكل تنبيه'),
-            onTap: () => Navigator.pop(ctx, 'multi'),
+            onTap: () async {
+              await _ensureSaved();
+              if (!mounted || _note.id == null) return;
+              final body = _note.type == NoteType.text
+                  ? richToPlainText(_note.content)
+                  : _note.title;
+              if (!ctx.mounted) return;
+              await showNoteRemindersSheet(ctx,
+                  noteId: _note.id!, noteTitle: _note.title, noteBody: body);
+            },
           ),
           if (_hasActiveReminder)
             ListTile(
               leading: const Icon(Icons.notifications_off_outlined,
                   color: Colors.red),
               title: const Text('إزالة التذكير البسيط'),
-              onTap: () => Navigator.pop(ctx, 'remove'),
+              onTap: () async {
+                await _removeReminder();
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
             ),
         ]),
       ),
     );
-    if (choice == 'change') await _pickReminder();
-    if (choice == 'remove') await _removeReminder();
-    if (choice == 'multi') {
-      await _ensureSaved();
-      if (!mounted || _note.id == null) return;
-      final body = _note.type == NoteType.text
-          ? richToPlainText(_note.content)
-          : _note.title;
-      await showNoteRemindersSheet(context,
-          noteId: _note.id!, noteTitle: _note.title, noteBody: body);
-    }
   }
 
   Future<void> _pickReminder() async {
@@ -495,7 +509,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const ListTile(title: Text('نغمة التذكير', style: TextStyle(fontWeight: FontWeight.bold))),
+          ListTile(
+            leading: IconButton(
+              tooltip: 'رجوع',
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+            title: const Text('نغمة التذكير',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
           ListTile(
             leading: const Icon(Icons.notifications_outlined),
             title: const Text('نغمة واحدة'),
