@@ -35,6 +35,8 @@ void main() {
         ),
       ),
     );
+    // مندوبو الترجمة يحمّلون بشكل غير متزامن؛ بدون الاستقرار لا يظهر الزر بعد.
+    await tester.pumpAndSettle();
     await tester.tap(find.text('افتح'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
