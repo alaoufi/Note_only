@@ -242,6 +242,7 @@ class NotesProvider extends ChangeNotifier {
     }
     // نسخة صامتة بعد التعديل (مؤجلة مجمّعة، بلا حوارات).
     BackupService.instance.scheduleSilentBackup();
+    BackupService.instance.scheduleParallelBackup();
     if (reload) await refresh();
     return id;
   }
@@ -308,6 +309,7 @@ class NotesProvider extends ChangeNotifier {
   Future<void> moveToTrash(Note note) async {
     await notes.moveToTrash(note.id!);
     BackupService.instance.scheduleSilentBackup();
+    BackupService.instance.scheduleParallelBackup();
     await refresh();
   }
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mudhakkarati/core/l10n/app_strings.dart';
+import 'package:mudhakkarati/features/help/user_guide_screen.dart';
 import 'package:mudhakkarati/widgets/app_drawer.dart';
 
 void main() {
@@ -33,10 +34,12 @@ void main() {
     // افتح صفحة من القائمة، ثم ارجع بسهم الرجوع في شريطها.
     await tester.tap(find.text(const S(Locale('ar')).t('user_guide')));
     await tester.pumpAndSettle();
-    expect(find.byType(AppDrawer), findsOneWidget); // باقية تحت الصفحة
+    expect(find.byType(UserGuideScreen), findsOneWidget);
 
-    await tester.tap(find.byTooltip('رجوع').last);
+    // زر رجوع النظام: خطوة واحدة للخلف، إلى القائمة لا للرئيسية.
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    expect(find.byType(UserGuideScreen), findsNothing);
 
     // عدنا للقائمة الجانبية نفسها، لا للرئيسية وحدها.
     expect(find.text(const S(Locale('ar')).t('user_guide')), findsOneWidget);

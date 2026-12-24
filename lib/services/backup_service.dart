@@ -380,6 +380,60 @@ class BackupService {
     }
   }
 
+  // ===== نسخة موازية واحدة (إضافة، لا تلغي الدورية ولا اليدوية) =====
+  /// اسم ملف النسخة الموازية الثابت: ملف واحد يُكتب فوق نفسه بعد كل
+  /// حفظ، فلا تراكم. لا يمسّ الدورية ولا الصامتة ولا اليدوية ولا
+  /// «قبل الاستعادة».
+  static const parallelFileName = 'parallel.mdkbak';
+  Timer? _parallelTimer;
+  bool _parallelRunning = false;
+  bool _parallelPending = false;
+
+  /// يجدول تحديث النسخة الموازية بعد مهلة قصيرة من آخر حفظ (تجميع
+  /// الحفظ المتتالي أثناء الكتابة في تحديث واحد) — دون حوارات.
+  void scheduleParallelBackup() {
+    _parallelTimer?.cancel();
+    _parallelTimer = Timer(const Duration(seconds: 5), () {
+      runParallelBackup();
+    });
+  }
+
+  Future<BackupResult> runParallelBackup() async {
+    if (_parallelRunning) {
+      _parallelPending = true; // حفظ جديد أثناء الكتابة: حدّث مرة أخرى بعدها
+      return const BackupResult(false, 'نسخة موازية جارية');
+    }
+    _parallelRunning = true;
+    try {
+      final db = await AppDatabase.instance.database;
+      final rows = await db
+          .rawQuery('SELECT COUNT(*) AS c FROM notes WHERE is_deleted = 0');
+      if (((rows.first['c'] as int?) ?? 0) == 0) {
+        return const BackupResult(false, 'لا ملاحظات — تُخطّي الموازية');
+      }
+      final encrypted = await _buildTwoLayer(kind: 'parallel');
+      if (!await _verifyBackupBytes(encrypted)) {
+        return const BackupResult(false, 'فشل التحقق من النسخة الموازية');
+      }
+      final dir = await autoBackupDir();
+      // كتابة ذرّية فوق نفس الملف: مؤقت ثم إعادة تسمية، فلا نسخة ناقصة
+      // لو انقطعت الكتابة، ولا ملفات متراكمة.
+      final tmp = File(p.join(dir.path, '$parallelFileName.tmp'));
+      await tmp.writeAsBytes(encrypted, flush: true);
+      await tmp.rename(p.join(dir.path, parallelFileName));
+      return BackupResult(true, 'تم تحديث النسخة الموازية',
+          filePath: p.join(dir.path, parallelFileName));
+    } catch (e) {
+      return BackupResult(false, 'فشلت النسخة الموازية: $e');
+    } finally {
+      _parallelRunning = false;
+      if (_parallelPending) {
+        _parallelPending = false;
+        scheduleParallelBackup();
+      }
+    }
+  }
+
   /// استعادة من نسخة تلقائية/صامتة محدّدة. الجديدة ذات طبقتين بلا كلمة
   /// مرور (الأسرار بعد بصمة: [secretsAuthorized])، والقديمة بكلمة
   /// مرور النسخ التلقائي الداخلية.

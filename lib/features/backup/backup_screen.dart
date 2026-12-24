@@ -498,6 +498,7 @@ class _BackupScreenState extends State<BackupScreen> {
       r = await bs.undoLastRestore();
     } else if (manifest?.kind == 'auto' ||
         manifest?.kind == 'silent' ||
+        manifest?.kind == 'parallel' ||
         isPreRestore) {
       // نسخة قديمة تلقائية/قبل-الاستعادة: كلمتها داخلية.
       setState(() => _busy = true);
