@@ -52,7 +52,7 @@ android {
         // (الاسم العربي معرّف هنا لا في سطر الأوامر كي لا يتلف ترميزه.)
         val customAppId = project.findProperty("appId") as String?
         applicationId = customAppId ?: "com.alaoufi.notes.trial"
-        manifestPlaceholders["appLabel"] = when (customAppId) { null -> "ملاحظات تجريبي"; "com.alaoufi.notes.trial" -> "ملاحظات تجريبي"; else -> "مذكراتي" }
+        manifestPlaceholders["appLabel"] = "مذكراتي" // اعتُمدت أساسية في مكانها بنفس المعرّف والتوقيع
         minSdk = 26 // Android 8.0
         // مستوى مستهدف حديث مطلوب لقبول Google Play (يتطلب 34+ للتطبيقات الجديدة).
         targetSdk = 35
