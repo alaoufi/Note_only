@@ -84,11 +84,6 @@ android {
 
     buildTypes {
         debug {
-            // التطبيق معتمد أساسيًا: حتى بناء CI المسمى debug يخرج بوضع
-            // release (غير قابل للتصحيح، بلا أشرطة تحذير تطوير) وبنفس
-            // المعرّف والتوقيع الثابت فيثبت فوق الحالية دون حذف البيانات.
-            isDebuggable = false
-            isJniDebuggable = false
             signingConfig = signingConfigs.getByName("trial")
         }
         release {
